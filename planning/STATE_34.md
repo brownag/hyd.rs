@@ -20,7 +20,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 | 1 | 34.1.1 source audit | done | `c57ccf2` |
 | 1 | 34.1.2 runner `--meteo` mode | done | `a936bca` |
 | 2 | 34.2.1 ADR 0024 and contract | done | `558543d`, `995258f`, `c94d33c`, `3268916` |
-| 2 | 34.2.2 enbal fixture, sidecar, grid check | re-scoped (D-17), in progress | |
+| 2 | 34.2.2 enbal fixture, sidecar, schedule (D-17) | done | `e7435af` (runner), `767a668` (fixture) |
 | gate | G-0 off-grid decision (conditional) | done: D-17 replay schedule | |
 | 3 | 34.3.1 f32 energy ports | pending | |
 | 3 | 34.3.2 `lEnBal` heat boundary, `dtMaxT` | pending | |
@@ -56,3 +56,10 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 - Verified: diff is the four named files plus task records; SD-007 entry checked against `TIME.FOR:981`, `:1006`, `:498`.
 - Typed errors (verbatim, `MeteoError`): `EnergyBalanceDailyMeteoUnsupported`, `EnergyBalanceRadiationUnsupported`, `EnergyBalanceSunshineUnsupported`, `EnergyBalanceHourlyRadiationUnsupported` (at `MetForcing::new`), `EnergyBalanceSinusoidalAirTemperatureUnsupported`, `EnergyBalanceWaterRetryUnsupported` (run time, `retries > 0`). `SurfaceEnergyBalanceUnsupported` retires.
 - Kernel branches (albedo, all `AeroRes` incl. `Wind<=0`, `r_s`) are ported and unit-tested, not rejected. SD-008 not registered (`Lat` row mismatch is a faithful-port note). 34.4.1 must pass the source-signed `Prec` to `Evapor`. Pinning test: `meteo::energy::tests::source_defect_sd007_evapor_day_number_uses_model_time`.
+
+## 34.2.2
+- Status: done after the G-0 re-scope (D-17). Runner `e7435af` (case-insensitive `METEO.OUT`, `parse_run_inf`, sidecar `steps`); case + fixture + sidecar `767a668`. Fortran ran once on the rerun task base; exe `87969711…` matched on binary, build manifest and both fixture manifests.
+- Fixture `vapor_met_enbal_bare_soil_on.json` sha256 `eef76873f9f24d619c0802e90b5c1332c58d2d8187da0107d73dfc9e8c5ae69e`; sidecar `_meteo.json.gz` sha256 `3ecbfcb3780fe51cf3da6e97d5ead4b128183211f610f25f91d6e47adf2798d7`.
+- Schedule: 4322 steps = 4322 METEO rows; dt 0.032237-0.1; plateau 0.055615 h for 4218 steps; Iter=2 everywhere, all converged, no Iter at ItMin/ItMax. Print times 24..240 are step times.
+- Orchestrator verification: case deck differs from the met case only in the `lEnBal` line; met fixture SHA-256s unchanged; `tools.test_run_vapor_reference` 69 OK on branch.
+- Gotchas for 34.5.1: sidecar keys `rows` (`time, rns, rnl, rn, sens_flux, lat_evap, heat_fl, balance`) and `steps` (`t_level, time, dt, iter, it_cum, kod_t, kod_b, convergency`); t=0 is not a step.
