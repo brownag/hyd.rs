@@ -25,7 +25,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 | 3 | 34.3.1 f32 energy ports | done | `f37e6df` |
 | 3 | 34.3.2 `lEnBal` heat boundary, `dtMaxT` | done | `463cc34` |
 | 3 | 34.3.3 `WatFlow` `vTop` | done | `72fa9e6` |
-| 4 | 34.4.1 driver integration | pending | |
+| 4 | 34.4.1 driver integration | done | `1774a55`, `95c5ae9` |
 | 5 | 34.5.1 trace, structural checks, measurement | pending | |
 | gate | G-1 user bounds approval | pending | |
 | 6 | 34.6.1 criteria v10, rebind, asserting tests | pending | |
@@ -37,6 +37,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 - 2026-12-08: plan amended with D-14..D-16 (re-scoped 34.2.1, 34.3.1, 34.3.3, 34.4.1) from the audit. Wave 2 spawned.
 - 2026-12-08 **G-0 triggered** (34.2.2, worktree commit `ab880e1`). The Fortran enbal run (exe `87969711…` verified) took 4322 steps, not 2400: dt 0.1 (step 1), then a constant `dtOpt`=0.055615 h, with 0.03-0.06 h steps at the 24 h print alignments; Iter=2 every step, no retries (RUN_INF.OUT). Mechanism: `dtMaxT` is `lEnBal`-only (`TEMPER.FOR:61-69`); the first `TmCont` call under `lMinStep` sets `dtOpt=min(dtMax,dtMaxT,dtInit)` (`TIME.FOR:8-10`) and with `ItMin=1`, Iter=2 it never changes after that; `dtMaxT` acts again only through `dtMax` at print alignment (`TIME.FOR:22-23`). Orchestrator scratch probes: deck dt 0.05 -> 6379 steps and dt 0.04 -> 7040 steps, min dt 0.03 h, so changing the deck dt does not restore a grid. Runner defect found: Fortran writes `Meteo.out`, the runner looks for `METEO.OUT` (case-sensitive), so the sidecar run fails. Raw run kept in the 34.2.2 worktree `.development/34.2.2/`.
 - 2026-12-08 Wave 3 spawned in parallel with the 34.2.2 re-run (disjoint files); all four integrated. D-18 recorded. Waves 2-3 end suites (serial): cargo test 732 passed, 0 failed, 4 ignored; clippy, fmt clean; Python 528 OK; D-11 dump byte-identical. Wave 4 spawned.
+- 2026-12-08 Wave 4 (34.4.1) verified and done. Wave-end suites (serial): cargo test 737 passed, 0 failed, 4 ignored; clippy, fmt clean; Python 528 OK; D-11 dump byte-identical. Orchestrator review: `energy_meteo` matches `MeteoInt(3)` (`TIME.FOR:895-904`) incl. the `lEnBal` `Rad`/`SunHours` overrides. Open risk for 34.5.1: the record window chosen when `t` equals a record time exactly (step-valued `Rad`, `SunHours`, `Prec` at 24 h boundaries); measure, do not tune. Wave 5 spawned.
 - 2026-12-08 G-0 decision (user): "Replay schedule (Recommended)", recorded as D-17. 34.2.2 re-scoped (runner `RUN_INF` capture and case-insensitive `METEO.OUT`, then fixture); 34.5.1 amended; contract Time step section amended by the orchestrator. 34.2.1 integrated.
 
 ## Task reports
