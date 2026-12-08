@@ -544,6 +544,30 @@ fn measure_enbal() {
     fs::create_dir_all(&dir).unwrap();
     let text = serde_json::to_string_pretty(&summary).unwrap();
     fs::write(dir.join("measurement.json"), &text).unwrap();
+    // Per-step table for offline inspection.
+    let mut csv = String::from("step,time_rust,time_fortran,kod_rust,kod_fortran,r_top,v_top");
+    for name in TERMS {
+        csv += &format!(",{name}_rust,{name}_fortran");
+    }
+    csv.push('\n');
+    for i in 0..n {
+        let s = &run.steps[i];
+        csv += &format!(
+            "{},{},{},{},{},{},{}",
+            i + 1,
+            s.time,
+            steps[i]["time"],
+            s.kod_top,
+            steps[i]["kod_t"],
+            s.r_top,
+            s.v_top
+        );
+        for name in TERMS {
+            csv += &format!(",{},{}", rust_term[name][i], fort_term[name][i]);
+        }
+        csv.push('\n');
+    }
+    fs::write(dir.join("per_step.csv"), csv).unwrap();
     // Compact text view of the headline numbers.
     let mut t = format!("enbal run wall clock: {run_seconds:.2} s\n");
     for (name, v) in fields.as_object().unwrap() {
