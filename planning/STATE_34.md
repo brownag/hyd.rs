@@ -19,9 +19,9 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 | --- | --- | --- | --- |
 | 1 | 34.1.1 source audit | done | `c57ccf2` |
 | 1 | 34.1.2 runner `--meteo` mode | done | `a936bca` |
-| 2 | 34.2.1 ADR 0024 and contract | pending | |
-| 2 | 34.2.2 enbal fixture, sidecar, grid check | stopped at G-0 | |
-| gate | G-0 off-grid decision (conditional) | **triggered, awaiting user** | |
+| 2 | 34.2.1 ADR 0024 and contract | done | `558543d`, `995258f`, `c94d33c`, `3268916` |
+| 2 | 34.2.2 enbal fixture, sidecar, grid check | re-scoped (D-17), in progress | |
+| gate | G-0 off-grid decision (conditional) | done: D-17 replay schedule | |
 | 3 | 34.3.1 f32 energy ports | pending | |
 | 3 | 34.3.2 `lEnBal` heat boundary, `dtMaxT` | pending | |
 | 3 | 34.3.3 `WatFlow` `vTop` | pending | |
@@ -36,6 +36,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 - 2026-12-08: baseline green. Wave 1 spawned (Sonnet, worktrees); both plans approved, both integrated. Wave-1 suites: cargo test, clippy, fmt green. Plan Recon anchors for `RadLongNet1`/`AeroRes` are off (source: `TIME.FOR:1068`, `:1088`); the audit records corrections.
 - 2026-12-08: plan amended with D-14..D-16 (re-scoped 34.2.1, 34.3.1, 34.3.3, 34.4.1) from the audit. Wave 2 spawned.
 - 2026-12-08 **G-0 triggered** (34.2.2, worktree commit `ab880e1`). The Fortran enbal run (exe `87969711…` verified) took 4322 steps, not 2400: dt 0.1 (step 1), then a constant `dtOpt`=0.055615 h, with 0.03-0.06 h steps at the 24 h print alignments; Iter=2 every step, no retries (RUN_INF.OUT). Mechanism: `dtMaxT` is `lEnBal`-only (`TEMPER.FOR:61-69`); the first `TmCont` call under `lMinStep` sets `dtOpt=min(dtMax,dtMaxT,dtInit)` (`TIME.FOR:8-10`) and with `ItMin=1`, Iter=2 it never changes after that; `dtMaxT` acts again only through `dtMax` at print alignment (`TIME.FOR:22-23`). Orchestrator scratch probes: deck dt 0.05 -> 6379 steps and dt 0.04 -> 7040 steps, min dt 0.03 h, so changing the deck dt does not restore a grid. Runner defect found: Fortran writes `Meteo.out`, the runner looks for `METEO.OUT` (case-sensitive), so the sidecar run fails. Raw run kept in the 34.2.2 worktree `.development/34.2.2/`.
+- 2026-12-08 G-0 decision (user): "Replay schedule (Recommended)", recorded as D-17. 34.2.2 re-scoped (runner `RUN_INF` capture and case-insensitive `METEO.OUT`, then fixture); 34.5.1 amended; contract Time step section amended by the orchestrator. 34.2.1 integrated.
 
 ## Task reports
 
@@ -49,3 +50,9 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 - Status: done. `tools/run_vapor_reference.py` (+100), `tools/test_run_vapor_reference.py` (+144); code commit `a936bca` (worktree `32638f7`); task record `bf82a0e`.
 - Test: `python3 -m unittest tools.test_run_vapor_reference`: 67 OK (worktree and branch).
 - Deviations: none. `METEO.OUT` in the case outputs auto-enables the sidecar (T_LEVEL precedent); one run writes the main fixture and the sidecar when both are absent. `end` marker confirmed at `HYDRUS.FOR:872`, `:941`.
+
+## 34.2.1
+- Status: done. ADR 0024 + README row `558543d`; SD-007 `995258f`, `c94d33c`; contract `3268916`; task record `20111b6`.
+- Verified: diff is the four named files plus task records; SD-007 entry checked against `TIME.FOR:981`, `:1006`, `:498`.
+- Typed errors (verbatim, `MeteoError`): `EnergyBalanceDailyMeteoUnsupported`, `EnergyBalanceRadiationUnsupported`, `EnergyBalanceSunshineUnsupported`, `EnergyBalanceHourlyRadiationUnsupported` (at `MetForcing::new`), `EnergyBalanceSinusoidalAirTemperatureUnsupported`, `EnergyBalanceWaterRetryUnsupported` (run time, `retries > 0`). `SurfaceEnergyBalanceUnsupported` retires.
+- Kernel branches (albedo, all `AeroRes` incl. `Wind<=0`, `r_s`) are ported and unit-tested, not rejected. SD-008 not registered (`Lat` row mismatch is a faithful-port note). 34.4.1 must pass the source-signed `Prec` to `Evapor`. Pinning test: `meteo::energy::tests::source_defect_sd007_evapor_day_number_uses_model_time`.

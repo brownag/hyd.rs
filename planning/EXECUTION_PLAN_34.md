@@ -59,6 +59,8 @@ Source goal: [GOALS.md](GOALS.md) Circled G20 (2026-12-07 refresh, `fe159ef`).
 - **D-15 (2026-12-08, orchestrator, from the audit section 4):** `trial_v_top` equals neither source `vTop`: it is evaluated at the converged heads and corrected contents, while both `Reset` (`WATFLOW.FOR:293`) and `Shift` (`:400-407`) use the start-of-last-iteration state (`VaporWaterTrial.pre_solve_heads`, `pre_solve_liquid_water_contents`, `properties`). 34.3.3 rebuilds both forms from those stored fields; head mode is NOT `trial_v_top`. Mode selection follows the audit's four-row mapping table. `water_solver.rs` is not edited.
 - **D-16 (2026-12-08, orchestrator):** suspected source defects from the audit are triaged in 34.2.1, which gains `docs/FORTRAN_SOURCE_DEFECTS.md` in scope. Candidate SD-007: `Evapor` passes `t` in model units unconverted into `DayNo=mod(sngl(t),365.)` (`TIME.FOR:981`) and `HourNo=24.*mod(DayNo,1.)` (`:1006`), unlike `SetMeteo` (`:498`). 34.3.1 reproduces it literally, tags the code with the SD id and pins it with a `source_defect_sd007_*` unit test. Candidate `Lat=xLatent(TempA)/row` with `row` at `TempS` (`:1046-1047`) is registered only if 34.2.1 finds it inconsistent with every other `xLatent` use.
 
+- **D-17 (2026-12-08, user, Gate G-0):** "Replay schedule (Recommended)". The case stays as D-2 defines it. Fortran's step schedule is not a 0.1 h grid (4322 steps: 0.1 h, then a constant `dtOpt`~0.0556 h set by `dtMaxT` at the first `TmCont` call, plus print-alignment steps; Iter=2, no retries). The fixture also pins Fortran's per-step schedule from `RUN_INF.OUT` (`TLevel, Time, dt, Iter, ItCum, KodT, KodB, Convergency`) in the `_meteo` sidecar under `steps`. The Rust test driver steps on that schedule. Replay rule: per-step `dt` is the printed `RUN_INF` `dt` (e12.5), except that the last step of each print interval ends exactly on the print time (`tFix-t`, as `TmCont` does). The measurement report discloses the residual time error. `dtMaxT` stays a diagnostic (D-3 holds: no step controller is added); a structural check compares Rust's step-1 `dtMaxT` with Fortran's step-2 `dt` (`dtOpt=min(dtMax,dtMaxT,dtInit)`, `TIME.FOR:8-10`) and reports, not asserts. The runner looks up `METEO.OUT` case-insensitively (Fortran writes `Meteo.out`). Supersedes the grid check in 34.2.2 and "2400 steps" in 34.5.1.
+
 ## Recon facts (anchors)
 
 - **Main loop (`HYDRUS.FOR`):**
@@ -193,8 +195,9 @@ Within each wave the file sets are pairwise disjoint. In wave 3, only 34.3.1 edi
 - Acceptance: every audit row marked "reached" appears under Supported or Order, and every "not reached" row appears under Rejected. Links resolve. Docs only.
 
 ### 34.2.2 Produce the enbal fixture and sidecar; check the step grid
+- **Superseded 2026-12-08 by D-17:** the first attempt stopped at G-0 (worktree commit `ab880e1`). The re-scoped spec is "34.2.2 (re-scoped)" below.
 - Depends on: 34.1.2 (Sonnet).
-- Spec:
+- Spec (original):
   - Generate `reference/vapor_fortran/cases/vapor_met_enbal_bare_soil_on/` with `generate_met_enbal_case`.
   - Run the runner, with `--meteo` for the sidecar, against the 31.2.1 build (Recon facts). Verify the manifest `executable_sha256` is `87969711…`.
   - Produce the main fixture as plain `vapor_met_enbal_bare_soil_on.json` (the met fixture's convention) and the sidecar as `_meteo.json.gz` (the `_tlevel` convention).
@@ -203,6 +206,15 @@ Within each wave the file sets are pairwise disjoint. In wave 3, only 34.3.1 edi
 - Must edit (create): the case directory, `fixtures/vapor_met_enbal_bare_soil_on.json`, `fixtures/vapor_met_enbal_bare_soil_on_meteo.json.gz`. Scratch output goes in `.development/34.2.2/`.
 - Anchors: `reference/fortran_reference/README.md`; `tools/run_vapor_reference.py` `run_case`; 33.2.1 in `planning/STATE_33.md`.
 - Acceptance: the executable hash matches; the grid check passes (or G-0 is reported); `python3 -m unittest tools.test_run_vapor_reference` passes; the existing met fixture's SHA-256 is unchanged.
+
+### 34.2.2 (re-scoped by D-17) Runner schedule capture, fixture and sidecar
+- Depends on: 34.1.2, G-0 decision D-17 (Sonnet; the same worker may continue).
+- Spec:
+  - Runner: find `METEO.OUT` in the run directory case-insensitively (Fortran writes `<prefix>\Meteo.out`); keep the recorded output name `METEO.OUT`. Add `parse_run_inf(source)` for `RUN_INF.OUT` rows (`TLevel, Time, dt, Iter, ItCum, KodT, KodB, Convergency`, up to `end`; check the source format in `OUTPUT.FOR`), rejecting malformed rows. In meteo mode, the sidecar carries the parsed rows as `steps`, next to `rows`, and `RUN_INF.OUT` in its `output_sha256`. Tests: lowercase `Meteo.out` found, `parse_run_inf` good/malformed/missing `end`, sidecar has `steps`.
+  - Fixture: generate the case with `generate_met_enbal_case`, run once against the 31.2.1 build, verify `executable_sha256`, write the main fixture and `_meteo.json.gz`.
+  - Schedule check (replaces the grid check): `len(steps) == len(rows)`; per step the `METEO.OUT` time equals the `RUN_INF` time at e13.5 precision; `TLevel` runs 1..n; every `Convergency` is `T` and every `Iter <= MaxIt` (no retry; else STOP and report); the main fixture's print times are 0, 24, ..., 240 and each is a `steps` time. Record n, min/max `dt`, the `dtOpt` plateau value and the Iter histogram.
+- Must edit: `tools/run_vapor_reference.py`, `tools/test_run_vapor_reference.py`, the case directory, `fixtures/vapor_met_enbal_bare_soil_on.json`, `fixtures/vapor_met_enbal_bare_soil_on_meteo.json.gz`. Scratch in `.development/34.2.2/`.
+- Acceptance: `python3 -m unittest tools.test_run_vapor_reference` passes; the hash matches; the schedule check passes; the existing met fixture SHA-256s are unchanged.
 
 ### 34.3.1 f32 ports of the surface energy terms
 - Depends on: 34.2.1 (Sonnet).
@@ -261,17 +273,17 @@ Within each wave the file sets are pairwise disjoint. In wave 3, only 34.3.1 edi
 ### 34.5.1 Trace, structural checks and measurement report
 - Depends on: 34.4.1, 34.2.2 (Sonnet).
 - Spec:
-  - `tests/support/vapor_met.rs`: load either met case by id and record the energy terms and `dtMaxT` in `StepTrace` (D-11 byte-identity for the existing case).
+  - `tests/support/vapor_met.rs`: load either met case by id and record the energy terms and `dtMaxT` in `StepTrace` (D-11 byte-identity for the existing case). For the enbal case, take each step's `dt` from the sidecar `steps` (D-17 replay rule) instead of the fixed grid at `:487`; the existing case keeps the fixed grid unchanged.
   - Create `tests/vapor_met_enbal_parity.rs` with structural tests only:
     - the fixture and sidecar SHA-256 pins and the executable hash;
-    - the row count equals the step count;
-    - the times match the grid;
-    - Rust runs all 2400 steps.
+    - the `rows` count equals the `steps` count (D-17);
+    - Rust steps on the replayed `steps` schedule (D-17 replay rule) and runs every step; the print times land exactly;
+    - Rust's step-1 `dtMaxT` against Fortran's step-2 `dt`, reported (not asserted).
   - Write `planning/master/M6_ENERGY_BALANCE_MEASUREMENT.md`:
     - per field, the max absolute and relative differences, their location, and pass/fail under the current bounds for the 12 met fields;
     - per energy term, max differences and percentiles;
     - closure of the Balance column (Rust and Fortran);
-    - `dtMaxT` against the 0.1 h step;
+    - `dtMaxT` against the replayed step and Fortran's `dtOpt` (D-17), and the replay time error;
     - two or three bound options with margins, as in the G25 report.
   - No asserting bounds.
 - Must edit: `tests/support/vapor_met.rs`, `tests/vapor_met_enbal_parity.rs` (create), `planning/master/M6_ENERGY_BALANCE_MEASUREMENT.md` (create).
