@@ -342,6 +342,71 @@ def parse_meteo_out(source: str | Path) -> list[dict]:
     return rows
 
 
+RUN_INF_HEADER_RE = re.compile(r"^\s*TLevel\s+Time\s+dt\s+Iter\s+ItCum\s+KodT\s+KodB\s+Convergency\s*$")
+RUN_INF_WIDTHS = (9, 15, 13, 5, 9, 6, 6, 6)
+RUN_INF_FIELDS = ("t_level", "time", "dt", "iter", "it_cum", "kod_t", "kod_b", "convergency")
+
+
+def parse_run_inf(source: str | Path) -> list[dict]:
+    """Parse RUN_INF.OUT step rows (OUTPUT.FOR format 200: i9,e15.7,e13.5,i5,i9,2i6,l6) up to `end`."""
+    if isinstance(source, Path):
+        if not source.is_file() or not source.stat().st_size:
+            raise RuntimeError(f"required output absent/empty: {source.name}")
+        text = source.read_text(errors="strict")
+    else:
+        text = source
+    if not text:
+        raise ValueError("empty RUN_INF.OUT")
+    rows: list[dict] = []
+    in_table = ended = False
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not in_table:
+            in_table = bool(RUN_INF_HEADER_RE.match(raw))
+            continue
+        if not stripped:
+            continue
+        if stripped.lower() == "end":
+            ended = True
+            break
+        if "*" in raw:
+            raise ValueError("Fortran field overflow in RUN_INF.OUT row")
+        if len(raw) < sum(RUN_INF_WIDTHS):
+            raise ValueError(f"truncated RUN_INF.OUT row (len={len(raw)})")
+        fields, pos = [], 0
+        for width in RUN_INF_WIDTHS:
+            fields.append(raw[pos:pos + width])
+            pos += width
+        flag = fields[7].strip()
+        if flag not in ("T", "F"):
+            raise ValueError(f"bad Convergency flag {flag!r}")
+        try:
+            ints = [int(fields[i]) for i in (0, 3, 4, 5, 6)]
+        except ValueError as exc:
+            raise ValueError(f"malformed integer in RUN_INF.OUT row: {raw!r}") from exc
+        row = {"t_level": ints[0], "time": finite_number(fields[1], "time"), "dt": finite_number(fields[2], "dt"),
+               "iter": ints[1], "it_cum": ints[2], "kod_t": ints[3], "kod_b": ints[4], "convergency": flag == "T"}
+        if rows and (row["t_level"] != rows[-1]["t_level"] + 1 or row["time"] <= rows[-1]["time"]):
+            raise ValueError(f"non-consecutive RUN_INF.OUT row {row['t_level']}")
+        rows.append(row)
+    if not in_table:
+        raise ValueError("missing RUN_INF.OUT header")
+    if not ended:
+        raise ValueError("RUN_INF.OUT missing standalone end marker")
+    if not rows:
+        raise ValueError("RUN_INF.OUT contains no data rows")
+    return rows
+
+
+def find_output(run_dir: Path, prefix: str, name: str) -> Path:
+    """Locate `<prefix>\\<name>` in run_dir ignoring case (Fortran may write Meteo.out)."""
+    want = f"{prefix}\\{name}".lower()
+    for path in run_dir.iterdir():
+        if path.name.lower() == want:
+            return path
+    return run_dir / f"{prefix}\\{name}"
+
+
 def load_build(directory: Path) -> dict:
     build_path, staged_path = directory / "build-manifest.json", directory / "staging-manifest.json"
     build, staged = json.loads(build_path.read_text()), json.loads(staged_path.read_text())
@@ -472,8 +537,10 @@ def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None
         outputs_to_check.append({"name": "T_LEVEL.OUT", "marker": "end"})
     if produce_meteo and not any(e["name"] == "METEO.OUT" for e in outputs_to_check):
         outputs_to_check.append({"name": "METEO.OUT", "marker": "end"})
+    if produce_meteo and not any(e["name"] == "RUN_INF.OUT" for e in outputs_to_check):
+        outputs_to_check.append({"name": "RUN_INF.OUT", "marker": "end"})
     for entry in outputs_to_check:
-        path = run_dir / f"{prefix}\\{entry['name']}"
+        path = find_output(run_dir, prefix, entry["name"])
         if not path.is_file() or not path.stat().st_size:
             raise RuntimeError(f"{case_id}: required output absent/empty: {entry['name']}")
         raw = path.read_text(errors="strict")
@@ -486,6 +553,8 @@ def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None
             parsed[entry["name"]] = parse_t_level(raw)
         elif entry["name"] == "METEO.OUT":
             parsed[entry["name"]] = parse_meteo_out(raw)
+        elif entry["name"] == "RUN_INF.OUT":
+            parsed[entry["name"]] = parse_run_inf(raw)
         else:
             parsed[entry["name"]] = parse_blocks(raw, entry["name"] == "NOD_INF_V.OUT")
     main_blocks = parsed["NOD_INF.OUT"]
@@ -498,7 +567,7 @@ def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None
         raise ValueError(f"{case_id}: selector vapor reachability disagrees with output availability")
     staged, build = load_build(build_dir)["staged"], load_build(build_dir)["build"]
     info = load_build(build_dir)
-    outputs_for_main = {n: p for n, p in outputs.items() if n not in ("BALANCE.OUT", "T_LEVEL.OUT", "METEO.OUT")}
+    outputs_for_main = {n: p for n, p in outputs.items() if n not in ("BALANCE.OUT", "T_LEVEL.OUT", "METEO.OUT", "RUN_INF.OUT")}
     if not output_path.exists():
         record = {
             "schema_version": 1, "case_id": case_id, "source_matched": True,
@@ -546,7 +615,8 @@ def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None
             "evidence_class": "pinned-fortran-meteo",
             "output_format": METEO_FORMAT_110,
             "rows": parsed["METEO.OUT"],
-            "manifest": {"source_and_archive_sha256": staged["source_and_archive_sha256"], "patch_sha256": build["patch_sha256"], "executable_sha256": build["executable_sha256"], "build_manifest_sha256": info["build_manifest_sha256"], "staging_manifest_sha256": info["staging_manifest_sha256"], "compiler": build["gnu_fortran_version"], "host_os": build["host_os"], "host_architecture": build["host_architecture"], "flags": build["flags"], "command": command, "input_sha256": hashes, "output_sha256": {n: sha256(outputs[n]) for n in ("METEO.OUT", "NOD_INF.OUT", "NOD_INF_V.OUT") if n in outputs}, "selector_sha256": hashlib.sha256(selector.encode()).hexdigest(), "profile_sha256": sha256(case_dir / "PROFILE.DAT"), "runner_sha256": sha256(Path(__file__))}
+            "steps": parsed["RUN_INF.OUT"],
+            "manifest": {"source_and_archive_sha256": staged["source_and_archive_sha256"], "patch_sha256": build["patch_sha256"], "executable_sha256": build["executable_sha256"], "build_manifest_sha256": info["build_manifest_sha256"], "staging_manifest_sha256": info["staging_manifest_sha256"], "compiler": build["gnu_fortran_version"], "host_os": build["host_os"], "host_architecture": build["host_architecture"], "flags": build["flags"], "command": command, "input_sha256": hashes, "output_sha256": {n: sha256(outputs[n]) for n in ("METEO.OUT", "RUN_INF.OUT", "NOD_INF.OUT", "NOD_INF_V.OUT") if n in outputs}, "selector_sha256": hashlib.sha256(selector.encode()).hexdigest(), "profile_sha256": sha256(case_dir / "PROFILE.DAT"), "runner_sha256": sha256(Path(__file__))}
         }
         meteo_path.parent.mkdir(parents=True, exist_ok=True)
         meteo_path.write_bytes(deterministic_gzip((json.dumps(meteo_record, indent=2, sort_keys=True) + "\n").encode()))

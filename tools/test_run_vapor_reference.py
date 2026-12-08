@@ -649,6 +649,40 @@ def sample_meteo_text(rows=None, end=True):
     return METEO_HEADER + "\n".join(rows) + "\n" + ("end\n" if end else "")
 
 
+RUN_INF_HEADER = "\n    TLevel      Time          dt      Iter    ItCum  KodT  KodB  Convergency\n\n"
+
+
+def run_inf_row(k=1, time=1.0, dt=1.0, it=2, cum=5, flag="T"):
+    return f"{k:9d}{time:15.7E}{dt:13.5E}{it:5d}{cum:9d}{-4:6d}{1:6d}{flag:>6}"
+
+
+def sample_run_inf_text(rows=None, end=True):
+    rows = [run_inf_row(1, 1.0), run_inf_row(2, 2.0, cum=9)] if rows is None else rows
+    return RUN_INF_HEADER + "\n".join(rows) + "\n" + ("end\n" if end else "")
+
+
+class RunInfParserTests(unittest.TestCase):
+    def test_good_rows(self):
+        rows = vapor.parse_run_inf(sample_run_inf_text())
+        self.assertEqual([r["t_level"] for r in rows], [1, 2])
+        self.assertEqual(list(rows[0]), list(vapor.RUN_INF_FIELDS))
+        self.assertEqual((rows[1]["iter"], rows[1]["it_cum"], rows[1]["convergency"]), (2, 9, True))
+
+    def test_malformed_and_missing_end(self):
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            vapor.parse_run_inf(sample_run_inf_text(rows=[run_inf_row().replace("    2", "   2X")]))
+        with self.assertRaisesRegex(ValueError, "Convergency"):
+            vapor.parse_run_inf(sample_run_inf_text(rows=[run_inf_row(flag="X")]))
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            vapor.parse_run_inf(sample_run_inf_text(rows=[run_inf_row()[:-8]]))
+        with self.assertRaisesRegex(ValueError, "end marker"):
+            vapor.parse_run_inf(sample_run_inf_text(end=False))
+        with self.assertRaisesRegex(ValueError, "header"):
+            vapor.parse_run_inf(run_inf_row() + "\nend\n")
+        with self.assertRaisesRegex(ValueError, "non-consecutive"):
+            vapor.parse_run_inf(sample_run_inf_text(rows=[run_inf_row(1, 1.0), run_inf_row(3, 2.0)]))
+
+
 class MeteoParserTests(unittest.TestCase):
     def test_good_rows(self):
         rows = vapor.parse_meteo_out(sample_meteo_text())
@@ -730,7 +764,8 @@ class MeteoRunnerIntegrationTests(unittest.TestCase):
         def fake_run(cmd, cwd, text, capture_output, timeout):
             (cwd / f"{self.CASE}\\NOD_INF.OUT").write_text(blocks([main_row(1, 0), main_row(2, -1)], (0, 24)))
             (cwd / f"{self.CASE}\\NOD_INF_V.OUT").write_text(blocks([vapor_row(1, 0), vapor_row(2, -1)], (0, 24)))
-            (cwd / f"{self.CASE}\\METEO.OUT").write_text(sample_meteo_text())
+            (cwd / f"{self.CASE}\\Meteo.out").write_text(sample_meteo_text())
+            (cwd / f"{self.CASE}\\RUN_INF.OUT").write_text(sample_run_inf_text())
             return mock.Mock(returncode=0, stdout="", stderr="")
 
         mock_build = {"build": {"executable_sha256": "e", "patch_sha256": "p", "gnu_fortran_version": "g", "host_os": "l", "host_architecture": "x", "flags": []},
@@ -757,7 +792,9 @@ class MeteoRunnerIntegrationTests(unittest.TestCase):
             rec = json.loads(gzip.decompress(raw))
             self.assertEqual(rec["evidence_class"], "pinned-fortran-meteo")
             self.assertEqual([r["time"] for r in rec["rows"]], [1.0, 2.0])
-            self.assertEqual(set(rec["manifest"]["output_sha256"]), {"METEO.OUT", "NOD_INF.OUT", "NOD_INF_V.OUT"})
+            self.assertEqual([r["t_level"] for r in rec["steps"]], [1, 2])
+            self.assertNotIn("RUN_INF.OUT", main["manifest"]["output_sha256"])
+            self.assertEqual(set(rec["manifest"]["output_sha256"]), {"METEO.OUT", "RUN_INF.OUT", "NOD_INF.OUT", "NOD_INF_V.OUT"})
 
     def test_refuses_existing_sidecar_and_keeps_existing_main(self):
         import tempfile, contextlib
