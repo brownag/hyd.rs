@@ -55,6 +55,10 @@ Source goal: [GOALS.md](GOALS.md) Circled G20 (2026-12-07 refresh, `fe159ef`).
   - ADR 0022 (step-level re-solve on switches) stays in force. `Evapor` runs at the start of every pass and of every re-solve.
   - ADR 0023: amended by ADR 0024 only in its G20 consequence.
 
+- **D-14 (2026-12-08, orchestrator, from the 34.1.1 audit):** source `xLatent` (`TEMPER.FOR:310`) is `real`; Rust `x_latent` (`heat/vapor/kernels.rs:93`) is f64. Under D-4, 34.3.1 ports a private f32 `x_latent_f32` in `meteo/energy.rs` (doc comment names `TEMPER.FOR:310-320`) instead of reusing the f64 kernel. The vapor kernels keep theirs.
+- **D-15 (2026-12-08, orchestrator, from the audit section 4):** `trial_v_top` equals neither source `vTop`: it is evaluated at the converged heads and corrected contents, while both `Reset` (`WATFLOW.FOR:293`) and `Shift` (`:400-407`) use the start-of-last-iteration state (`VaporWaterTrial.pre_solve_heads`, `pre_solve_liquid_water_contents`, `properties`). 34.3.3 rebuilds both forms from those stored fields; head mode is NOT `trial_v_top`. Mode selection follows the audit's four-row mapping table. `water_solver.rs` is not edited.
+- **D-16 (2026-12-08, orchestrator):** suspected source defects from the audit are triaged in 34.2.1, which gains `docs/FORTRAN_SOURCE_DEFECTS.md` in scope. Candidate SD-007: `Evapor` passes `t` in model units unconverted into `DayNo=mod(sngl(t),365.)` (`TIME.FOR:981`) and `HourNo=24.*mod(DayNo,1.)` (`:1006`), unlike `SetMeteo` (`:498`). 34.3.1 reproduces it literally, tags the code with the SD id and pins it with a `source_defect_sd007_*` unit test. Candidate `Lat=xLatent(TempA)/row` with `row` at `TempS` (`:1046-1047`) is registered only if 34.2.1 finds it inconsistent with every other `xLatent` use.
+
 ## Recon facts (anchors)
 
 - **Main loop (`HYDRUS.FOR`):**
@@ -127,12 +131,12 @@ Source goal: [GOALS.md](GOALS.md) Circled G20 (2026-12-07 refresh, `fe159ef`).
 | --- | --- | --- | --- | --- |
 | 1 | 34.1.1 | none | `planning/master/M6_ENERGY_BALANCE_AUDIT.md` (create) | Read-only source audit: terms, branches reached, `vTop` mapping |
 | 1 | 34.1.2 | none | `tools/run_vapor_reference.py`, `tools/test_run_vapor_reference.py` | Runner `--meteo` mode, `METEO.OUT` parser, enbal case generator |
-| 2 | 34.2.1 | 34.1.1 | `docs/decisions/0024-*.md` (create), `docs/decisions/README.md`, `planning/master/M6_ENERGY_BALANCE_CONTRACT.md` (create) | ADR 0024 and the energy-balance contract |
+| 2 | 34.2.1 | 34.1.1 | `docs/decisions/0024-*.md` (create), `docs/decisions/README.md`, `planning/master/M6_ENERGY_BALANCE_CONTRACT.md` (create), `docs/FORTRAN_SOURCE_DEFECTS.md` | ADR 0024 and the energy-balance contract |
 | 2 | 34.2.2 | 34.1.2 | `reference/vapor_fortran/cases/vapor_met_enbal_bare_soil_on/*` (create), `reference/vapor_fortran/fixtures/vapor_met_enbal_bare_soil_on.json` and `_meteo.json.gz` (create) | Produce the pinned fixture and sidecar; check the step grid |
 | gate | G-0 | 34.2.2 | none | **Only if any step is off-grid:** user decision |
 | 3 | 34.3.1 | 34.2.1 | `meteo/energy.rs` (create), `meteo/mod.rs`, `lib.rs` | f32 ports: `RadLongNet1`, albedo, `AeroRes`, `Evapor`, `UpdateEnergy` |
 | 3 | 34.3.2 | 34.2.1 | `heat/config.rs`, `heat/boundary.rs`, `heat/transport.rs`, `tests/heat_boundary.rs` | `lEnBal` heat flux top boundary and `dtMaxT` diagnostic |
-| 3 | 34.3.3 | 34.2.1 | `atmospheric.rs`, `water_solver.rs` (only if the audit names it) | `WatFlow` `vTop` in both top modes |
+| 3 | 34.3.3 | 34.2.1 | `atmospheric.rs`, `heat/vapor/water.rs` (visibility only, D-15) | `WatFlow` `vTop` in both top modes |
 | 4 | 34.4.1 | 34.3.1-3 | `heat/vapor/driver.rs`, `meteo/config.rs`, `meteo/forcing.rs`, `meteo/mod.rs` | Driver integration; lift the `lEnBal` rejection for the contracted selection |
 | 5 | 34.5.1 | 34.4.1, 34.2.2 | `tests/support/vapor_met.rs`, `tests/vapor_met_enbal_parity.rs` (create), `planning/master/M6_ENERGY_BALANCE_MEASUREMENT.md` (create) | Trace, structural checks, measurement report |
 | gate | G-1 | 34.5.1 | none | **User approves bounds** |
@@ -153,6 +157,7 @@ Within each wave the file sets are pairwise disjoint. In wave 3, only 34.3.1 edi
   5. **`MeteoInt(3,...)` reach:** whether the case can reach it, judged by the existing met fixture's iteration counts against `MaxIt`.
   6. **Data needs:** the per-step data `Evapor` needs that `MetForcing` does not yet provide.
   - Facts only: no recommendations beyond triggers.
+  - **Done 2026-12-08** (`c57ccf2`). Some Recon anchors below are off; the audit's "Anchor corrections" section is authoritative.
 - Must edit: `planning/master/M6_ENERGY_BALANCE_AUDIT.md` (create). Nothing else.
 - Anchors: the Recon facts above; `meteo/forcing.rs:88`; `heat/vapor/driver.rs:147`; `atmospheric.rs:501`, `:610-650`; `reference/vapor_fortran/cases/vapor_met_bare_soil_on/SELECTOR.IN`.
 - Acceptance: every subroutine named above has rows; every line anchor resolves (the orchestrator spot-checks 10). `git diff --stat` shows only the new file.
@@ -182,7 +187,8 @@ Within each wave the file sets are pairwise disjoint. In wave 3, only 34.3.1 edi
     - `## vTop`: D-1.
     - `## Time step`: `dtMaxT` as a diagnostic only (D-3).
     - `## Evidence`: the fixture, sidecar and gates (D-5).
-- Must edit: `docs/decisions/0024-read-the-watflow-vtop-in-updateenergy.md` (create), `docs/decisions/README.md`, `planning/master/M6_ENERGY_BALANCE_CONTRACT.md` (create).
+  - **SD triage (D-16):** register SD-007 (and the `Lat` candidate only if confirmed) in `docs/FORTRAN_SOURCE_DEFECTS.md` in the existing entry format, naming the pinning test `source_defect_sd007_*` that 34.3.1 adds. The contract's Precision or Order section cites it.
+- Must edit: `docs/decisions/0024-read-the-watflow-vtop-in-updateenergy.md` (create), `docs/decisions/README.md`, `planning/master/M6_ENERGY_BALANCE_CONTRACT.md` (create), `docs/FORTRAN_SOURCE_DEFECTS.md` (D-16).
 - Anchors: `docs/decisions/0023-*.md`; `planning/master/M6_VAPOR_CONTRACT.md`; the audit.
 - Acceptance: every audit row marked "reached" appears under Supported or Order, and every "not reached" row appears under Rejected. Links resolve. Docs only.
 
@@ -207,7 +213,8 @@ Within each wave the file sets are pairwise disjoint. In wave 3, only 34.3.1 edi
   - `aero_res` (`AeroRes`: neutral, stability-iterated and no-wind branches).
   - `evapor` (`Evapor`, `lMetDaily=f` selection only; it returns a struct with `rns, rnl, rn, sens_flux, evap, lat, r_h, const_, r_top, heat_fl`).
   - `update_energy` (`UpdateEnergy`, mutating `evap`, `sens_flux` and `heat_fl` through `&mut`, and returning `balance`).
-  - Reuse `extraterrestrial_radiation`, `cloudiness_factor` and `xLatent` (`heat/vapor/kernels.rs:93`) without copying them.
+  - Reuse `extraterrestrial_radiation` and `cloudiness_factor` without copying them. Port `xLatent` as a private f32 `x_latent_f32` (D-14).
+  - Reproduce the `DayNo`/`HourNo` time-unit behavior literally, tagged SD-007, with a `source_defect_sd007_*` test (D-16).
   - Unselected branches return typed `MeteoError` variants named in the contract.
   - Register the module in `meteo/mod.rs` and export the public items from `lib.rs`.
   - Unit tests: hand-computed values at two states (stable and unstable atmosphere, wet and dry surface), the `UpdateEnergy` no-correction and correction branches, and `balance` closing to f32 rounding for an uncorrected step.
@@ -229,16 +236,17 @@ Within each wave the file sets are pairwise disjoint. In wave 3, only 34.3.1 edi
 
 ### 34.3.3 `WatFlow` `vTop` in both top modes
 - Depends on: 34.2.1 (Sonnet).
-- Spec: following the audit's `vTop` mapping, `VaporAtmosphericStep` (`atmospheric.rs:434`, constructed only in `atmospheric.rs`) exposes `watflow_v_top`. In flux mode it is the `WATFLOW.FOR:293` expression from the last Picard iteration's assembly; in head mode it is the `Shift` value already computed (`trial_v_top`). Switching logic, heads and every existing field stay bit-identical (D-11). Edit `water_solver.rs` only if the audit shows the last-iterate assembly terms are not already stored; if so, add a read-only stored field and nothing else.
-- Must edit: `atmospheric.rs`; `water_solver.rs` only per the audit; a unit test in `atmospheric.rs`.
-- Anchors: `atmospheric.rs:501`, `:610-650`; `WATFLOW.FOR:270-300`, `:395-407`; the audit's `vTop` section.
+- Spec (re-scoped by D-15): following the audit's `vTop` mapping (section 4), `VaporAtmosphericStep` (`atmospheric.rs:434`, constructed only in `atmospheric.rs`) exposes `watflow_v_top`. Both forms are evaluated from the kept trial's stored start-of-last-iteration state (`pre_solve_heads`, `pre_solve_liquid_water_contents`, `properties`), never the converged heads. Flux mode: the `Reset` row `-ST*h[N-1]-RT*h[N]+PT` (`WATFLOW.FOR:293`, Rust `vapor_upper_flux_row` in `heat/vapor/water.rs:347-382`), vapor storage term included. Head mode: the `Shift` expression (`:400-407`). Mode per the audit's four-row table. Keep source precision as f64 here (the solver path is f64); record the `sngl` rounding as a documented difference. Switching logic, heads and every existing field stay bit-identical (D-11). `water_solver.rs` is not edited.
+- Must edit: `atmospheric.rs` (with its unit test). `heat/vapor/water.rs` only to widen the visibility of `vapor_upper_flux_row` or its input struct, if needed; no behavior change.
+- Anchors: `atmospheric.rs:501`, `:610-650`; `heat/vapor/water.rs:347-382`; `heat/vapor/mod.rs:630-643`; `WATFLOW.FOR:270-300`, `:395-426`; the audit's `vTop` section.
 - Acceptance: the new unit test checks flux-mode and head-mode `watflow_v_top` against hand assembly. `cargo test -p hydrus-core --test vapor_met_parity --test vapor_met_balance --test vapor_met_tlevel_parity --release` passes unchanged, and the D-11 dump is byte-identical.
 
 ### 34.4.1 Driver integration
 - Depends on: 34.3.1, 34.3.2, 34.3.3 (Sonnet).
 - Spec:
   - `meteo/config.rs`: accept `lEnBal=t` with `lMetDaily=f` (and the contract's other selectors). Every other `lEnBal` combination stays rejected with its typed error.
-  - `meteo/forcing.rs`: provide the per-time inputs `evapor` needs.
+  - `meteo/forcing.rs`: provide the per-time inputs `evapor` needs (audit section 6: raw interpolated `TMaxA`, `TMinA`, `Wind`, `RHMean`, `Rad`, `SunHours`, `iMetHour`, signed `Prec`).
+  - Under `lEnBal`, `rTop` comes from `evapor` on every pass, not from the per-record rates (audit section 6, `atmospheric.rs:541-556`); the `Shift` decision reads that `rTop`.
   - `heat/vapor/driver.rs`, `step_atmospheric`: under `lEnBal`, on each pass and each re-solve:
     - compute `TempS` (`EpsiT=0.5`) and call `evapor`, setting `rTop` and `HeatFl`;
     - solve water;

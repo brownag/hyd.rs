@@ -17,8 +17,8 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 
 | Wave | Task | Status | Commit(s) |
 | --- | --- | --- | --- |
-| 1 | 34.1.1 source audit | pending | |
-| 1 | 34.1.2 runner `--meteo` mode | pending | |
+| 1 | 34.1.1 source audit | done | `c57ccf2` |
+| 1 | 34.1.2 runner `--meteo` mode | done | `a936bca` |
 | 2 | 34.2.1 ADR 0024 and contract | pending | |
 | 2 | 34.2.2 enbal fixture, sidecar, grid check | pending | |
 | gate | G-0 off-grid decision (conditional) | pending | |
@@ -33,6 +33,18 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 
 ## Orchestrator log
 
-- 2026-12-08: baseline green. Wave 1 spawned (Sonnet, worktrees); both plans approved. Plan Recon anchors for `RadLongNet1`/`AeroRes` are off (source: `TIME.FOR:1068`, `:1088`); the audit records corrections.
+- 2026-12-08: baseline green. Wave 1 spawned (Sonnet, worktrees); both plans approved, both integrated. Wave-1 suites: cargo test, clippy, fmt green. Plan Recon anchors for `RadLongNet1`/`AeroRes` are off (source: `TIME.FOR:1068`, `:1088`); the audit records corrections.
+- 2026-12-08: plan amended with D-14..D-16 (re-scoped 34.2.1, 34.3.1, 34.3.3, 34.4.1) from the audit. Wave 2 spawned.
 
 ## Task reports
+
+## 34.1.1
+- Status: done. Audit `planning/master/M6_ENERGY_BALANCE_AUDIT.md` (476 lines), commit `c57ccf2` (worktree `4a1888d`); task record `1078f24`.
+- Orchestrator verification: 10 Fortran anchors read back (HYDRUS.FOR:403, :451-456, :405-414; TIME.FOR:981, :1004-1008, :1044-1047, :498; WATFLOW.FOR:293, :400-407; TEMPER.FOR:166-171). Diff is planning-only.
+- Findings carried into the plan as D-14 (`xLatent` f32), D-15 (`vTop` from `pre_solve_*`, not `trial_v_top`), D-16 (SD-007 `DayNo` in hours). `iMetHour=0` (hourly `RadH` branch), `tPeriod=0`. `MeteoInt(3)` at `HYDRUS.FOR:452` fires only on a `WatFlow` retry, which G-0 would catch.
+- Gotchas: `MetForcing` drops raw met series (audit section 6); `rTop` is per pass under `lEnBal`; Rust solves to tolerance while the source stops at <=2 Picard iterations, so "last iteration" state differs (measure in 34.5.1).
+
+## 34.1.2
+- Status: done. `tools/run_vapor_reference.py` (+100), `tools/test_run_vapor_reference.py` (+144); code commit `a936bca` (worktree `32638f7`); task record `bf82a0e`.
+- Test: `python3 -m unittest tools.test_run_vapor_reference`: 67 OK (worktree and branch).
+- Deviations: none. `METEO.OUT` in the case outputs auto-enables the sidecar (T_LEVEL precedent); one run writes the main fixture and the sidecar when both are absent. `end` marker confirmed at `HYDRUS.FOR:872`, `:941`.
