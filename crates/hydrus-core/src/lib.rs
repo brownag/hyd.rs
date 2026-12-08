@@ -26,11 +26,13 @@ pub use hydraulics::{
 };
 pub use lower_boundary::{LowerBoundaryMode, UnsupportedLowerBoundaryMode};
 pub use meteo::{
-    calculate_net_radiation, cloudiness_factor, dew_point_vapor_pressure,
-    extraterrestrial_radiation, net_longwave, net_radiation, net_shortwave, parse_latitude_deg_min,
-    saturation_vapor_pressure, AtmosphericRecord, CloudinessResult, ExtraterrestrialRadiation,
-    MetForcing, MetForcingError, MeteoError, NetRadiation, RadiationDailyInput, RadiationMode,
-    RadiationParams, RelativeHumidityMode, SunshineMode,
+    aero_res, calculate_net_radiation, cloudiness_factor, dew_point_vapor_pressure, evapor,
+    extraterrestrial_radiation, meteo_out_row, net_longwave, net_radiation, net_shortwave,
+    parse_latitude_deg_min, rad_long_net1, saturation_vapor_pressure, soil_surface_resistance,
+    surface_albedo, update_energy, AtmosphericRecord, CloudinessResult, EvaporInput, EvaporOutput,
+    ExtraterrestrialRadiation, MetForcing, MetForcingError, MeteoError, MeteoOutRow, NetRadiation,
+    RadiationDailyInput, RadiationMode, RadiationParams, RelativeHumidityMode, SunshineMode,
+    UpdateEnergyInput,
 };
 pub use root_uptake::{feddes_reduction, RootUptakeInput, RootUptakeModel};
 pub use solute::{

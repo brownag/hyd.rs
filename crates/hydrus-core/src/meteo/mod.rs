@@ -1,6 +1,7 @@
 //! Meteorological parameter and radiation modeling for HYDRUS (`INPUT.FOR:934-1066`, `TIME.FOR:443-800`).
 
 pub mod config;
+pub mod energy;
 pub mod evaporation;
 pub mod forcing;
 pub mod radiation;
@@ -19,6 +20,10 @@ pub use radiation::{
 };
 
 pub use config::MeteoConfig;
+pub use energy::{
+    aero_res, evapor, meteo_out_row, rad_long_net1, soil_surface_resistance, surface_albedo,
+    update_energy, EvaporInput, EvaporOutput, MeteoOutRow, UpdateEnergyInput,
+};
 pub use forcing::{AtmosphericRecord, MetForcing, MetForcingError};
 pub use series::{parse_meteo_deck, MeteoRecord};
 
@@ -55,6 +60,18 @@ pub enum MeteoError {
     },
     /// Surface energy balance iteration is deferred to G20.
     SurfaceEnergyBalanceUnsupported,
+    /// `lMetDaily=t` is outside the energy-balance scope.
+    EnergyBalanceDailyMeteoUnsupported,
+    /// `iRadiation` other than 1 is outside the energy-balance scope.
+    EnergyBalanceRadiationUnsupported { i_radiation: i32 },
+    /// `iSunSh` other than 0 is outside the energy-balance scope.
+    EnergyBalanceSunshineUnsupported { i_sun_sh: i32 },
+    /// `iMetHour` other than 0 (hourly radiation records) is outside the energy-balance scope.
+    EnergyBalanceHourlyRadiationUnsupported { i_met_hour: i32 },
+    /// `tPeriod > 0` (sinusoidal air temperature) is outside the energy-balance scope.
+    EnergyBalanceSinusoidalAirTemperatureUnsupported { t_period: f32 },
+    /// A `WatFlow` retry (`dt/3`) under the energy balance is not supported.
+    EnergyBalanceWaterRetryUnsupported { retries: u32 },
     /// Unsupported radiation mode.
     UnsupportedRadiationMode { mode: i32 },
     /// Unsupported sunshine mode.
@@ -110,6 +127,24 @@ impl fmt::Display for MeteoError {
             ),
             Self::SurfaceEnergyBalanceUnsupported => {
                 write!(f, "surface energy balance (lEnBal) is deferred to G20")
+            }
+            Self::EnergyBalanceDailyMeteoUnsupported => {
+                write!(f, "energy balance with daily meteorological records is unsupported")
+            }
+            Self::EnergyBalanceRadiationUnsupported { i_radiation } => {
+                write!(f, "energy balance supports iRadiation=1 only, got {i_radiation}")
+            }
+            Self::EnergyBalanceSunshineUnsupported { i_sun_sh } => {
+                write!(f, "energy balance supports iSunSh=0 only, got {i_sun_sh}")
+            }
+            Self::EnergyBalanceHourlyRadiationUnsupported { i_met_hour } => {
+                write!(f, "energy balance supports iMetHour=0 only, got {i_met_hour}")
+            }
+            Self::EnergyBalanceSinusoidalAirTemperatureUnsupported { t_period } => {
+                write!(f, "energy balance supports tPeriod=0 only, got {t_period}")
+            }
+            Self::EnergyBalanceWaterRetryUnsupported { retries } => {
+                write!(f, "energy balance does not support water step retries, got {retries}")
             }
             Self::UnsupportedRadiationMode { mode } => {
                 write!(f, "unsupported radiation mode: {mode}")
