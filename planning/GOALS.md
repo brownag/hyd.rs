@@ -1,43 +1,60 @@
 # Project Goals (`planning/GOALS.md`)
 
-Last Updated: 2026-11-24
+Last Updated: 2026-12-07
 Source State: [STATE_33.md](STATE_33.md) (plan [EXECUTION_PLAN_33.md](EXECUTION_PLAN_33.md))
 
 Magic Wand refresh (2026-11-24, user-approved): ranking criteria unchanged (retire Fortran risk early, land on main soon, minimize gate load). Circle is one root goal plus an orthogonal no-code cleanup track. G24 is complete (PR #1, `3f328fc`). New candidates: G28 (Picard switching deviation, folded into G26), G29 (hysteresis, roadmap M7) and G30 (input deck and CLI, roadmap M10).
 
 Magic Wand refresh (2026-11-24, second, user-approved): ranking criteria unchanged. G26 and G28 are complete (orchestration 32). G25 is circled. G32 (merge `feat/met-run-path` to `main`) is new and is G25's step 0. G25 -> G20 is now hard: `UpdateEnergy` reads `vTop` directly (`TIME.FOR:1166-1195`), and Rust's head-mode top flux is the 0.0 fallback. G30 moves to the Independent Backlog, because nothing on the list waits on it.
 
-Dependency graph: `G32 -> [G20, G30]` (soft; clean base on `main`). G25 is complete (orchestration 33), which satisfies G20's hard dependency. G22.2-C7, G27, G29, G30 and G31 have no open dependencies.
+Magic Wand refresh (2026-12-07, user-approved): ranking criteria unchanged. G32 is complete (PR #2, `d1a2a18`, which carried orchestrations 32 and 33). G20 is circled. A no-code track runs beside it: G33 (README rewrite), then G22.2-C7 with G34 folded in (local branch and worktree cleanup). New candidates: G33, G34, G35 (dual porosity, roadmap M8, previously untracked) and G36 (accepted but unimplemented vapor water-flux forms). Upstream reporting of source defects was considered and pruned.
+
+Dependency graph (2026-12-07): `G27 -> G20` (soft; a met fixture with nonzero vapor fields also strengthens energy-balance evidence). `G20 -> G30` (soft; G20 closes the M6 heat/vapor/energy chain before M10 input-deck work). G33, G22.2-C7/G34, G29, G35, G36 and G10 have no open dependencies.
+
+Previous dependency graph (2026-11-24): `G32 -> [G20, G30]` (soft; clean base on `main`). G25 is complete (orchestration 33), which satisfies G20's hard dependency. G22.2-C7, G27, G29, G30 and G31 have no open dependencies.
 
 ## Circled Goal (Active)
 
-- None selected (2026-11-24). G25 closed in orchestration 33. Candidate for the next circle: G20 (energy balance; its G25 dependency is now met). Run Magic Wand to select.
+- **[G20]** Energy balance (`lEnBal`, `UpdateEnergy`, surface energy terms `Evap`, `Rn`, `Rns`, `Rnl`) is added to the coupled capability with its own contract, fixtures and acceptance gate. The `vTop` source that `UpdateEnergy` reads is decided in an ADR.
+  - Why now: it is the last open Fortran-parity physics item in the M6 heat/vapor/energy chain, so it retires the largest remaining source risk. Its hard dependencies (G25, G26) are complete.
+  - Status: radiation (`Rn`, `Rns`, `Rnl`) ported in Plan 31 (31.2.2, `b7acedf`) per D-4. Note ([ADR 0023](../docs/decisions/0023-report-end-boundary-fluxes-in-the-tlinf-output-form.md)): `HYDRUS.FOR:462` runs `UpdateEnergy` before `TLInf` at `:530`, so G20 must choose between `trial_v_top` and the `TLInf` `v_top`.
+  - Exit criteria: new energy-balance parity and balance tests pass against a pinned Fortran fixture under a user-approved criteria version; existing water, heat, vapor and met results stay unchanged.
+  - Scope: `heat/` (`balance.rs`, `vapor/driver.rs`), `meteo/` (`evaporation.rs`, `radiation.rs`), `reference/vapor_fortran/`, `docs/decisions/`.
+  - Critical path: source audit (`TIME.FOR:1166-1195`, `HYDRUS.FOR:462` and `:530`) -> `vTop` source ADR -> contract -> fixture producer -> port -> measurement -> user bounds gate -> criteria and asserting tests.
+  - First action: a read-only audit of the `UpdateEnergy`/`lEnBal` call path that lists which terms are already ported and which are missing.
 
-- **[G22.2-C7]** (parallel, no code) Cleanup. The `planning/STATE_29.md` rows for 29.3.3 and 29.4.x are corrected from pending. About 90 stale worktrees (`git worktree list`, 91 lines on 2026-11-24) and unmerged `docs/master-plan-*` and other task branches are resolved after each is checked for unmerged work. The failed-trial output in `.development/29.4.1/runs/B` (1.5 GB) and `.development/29.3.3/quarantine/` (16 KB) are removed.
-  - Why now: touches no code, so it is orthogonal to G25. It cuts noise for future orchestrations.
+- **[G33]** (parallel, no code) `README.md` is a short overview for users: what hyd.rs supports (water, solute, heat, vapor, met forcing), how to build and call it, and a brief validation status with links. Orchestration numbers and campaign detail appear only in the linked evidence documents.
+  - Why now: the README describes the orchestration 21/23 solute campaigns in detail and does not mention heat, vapor or the met run path. Orthogonal to G20.
+  - Exit criteria: the capability list matches `crates/hydrus-core/src/lib.rs` exports and the coverage matrices; every relative link resolves; the user approves the diff.
+  - First action: draft the rewrite and show the user the diff before committing.
+
+- **[G22.2-C7]** (parallel, no code, after G33) Cleanup. The `planning/STATE_29.md` rows for 29.3.3 and 29.4.x are corrected from pending. Stale worktrees (`git worktree list`, 94 lines on 2026-12-07) and unmerged task branches (62 not merged into `main` on 2026-12-07) are resolved after each is checked for unmerged work. The failed-trial output in `.development/29.4.1/runs/B` (1.5 GB) and `.development/29.3.3/quarantine/` (16 KB) is removed. Includes G34.
+  - Why now: touches no code and reduces noise for every later orchestration.
   - Gate: a read-only report comes first. Any `rm`, `git worktree remove` or branch deletion needs explicit user approval.
 
 ## Sequenced Goals (Dependency DAG)
 
-- **[G32]** `feat/met-run-path` (orchestration 32) is merged into `main` through a PR.
-  - Why: keeps `main` current under the "land on main soon" criterion, and gives G25 a clean base. No code.
-  - Gate: user action (push, PR and merge). The agent prepares nothing remote without explicit instruction.
-  - Depends on: none.
-
-- **[G20]** Energy balance (`lEnBal`, `UpdateEnergy`, surface energy terms `Evap`, `Rn`, `Rns`, `Rnl`) is added to the coupled capability with its own contract, fixtures and acceptance gate.
-  - Status: radiation (`Rn`, `Rns`, `Rnl`) ported in Plan 31 (31.2.2, `b7acedf`) per D-4. Trigger met 2026-11-23 (G22.3 accepted). Note ([ADR 0023](../docs/decisions/0023-report-end-boundary-fluxes-in-the-tlinf-output-form.md)): `UpdateEnergy`'s `vTop` source must be decided (`HYDRUS.FOR:462` runs before `TLInf` at `:530`, so G20 must choose between `trial_v_top` and `TLInf` `v_top`).
-  - Depends on: G25 (done), G26 (done).
-
-## Independent Backlog
-
-- **[G30]** A legacy input-deck reader and CLI run a supported HYDRUS case end to end from its input files (roadmap M10 groundwork). Start with the met vapor case and the M4 water cases.
-  - Why backlog: unblocked since G26, but no other goal waits on it and its scope is large. Reconsider if user-facing capability becomes a ranking criterion.
+- **[G34]** Local repository state matches the remote: local `main` is fast-forwarded to `origin/main` (done 2026-12-07, `d1a2a18`) and the merged `feat/tlevel-head-end-flux` branch is deleted.
+  - Depends on: none. Folded into G22.2-C7; the branch deletion follows its approval gate.
 
 - **[G27]** A met discrimination entry (vapor fields nonzero for `vapor_met_bare_soil_on`) is approved and added to `criteria.json`.
   - Gate: D-9. A user-approved criteria edit and the hash-pin updates (as in 31.2.3).
+  - Depends on: none. Feeds G20 (soft): a discriminating met fixture strengthens the energy-balance evidence.
+
+- **[G30]** A legacy input-deck reader and CLI run a supported HYDRUS case end to end from its input files (roadmap M10 groundwork). Start with the met vapor case and the M4 water cases.
+  - Why sequenced: no goal waits on it and its scope is large. Starting after G20 lets the supported met case include the energy balance. Reconsider earlier if user-facing capability becomes a ranking criterion.
+  - Depends on: G20 (soft).
+
+## Independent Backlog
 
 - **[G29]** Hysteresis (roadmap M7, Lenhard) is contracted and implemented with rollback-safe reversal state and drainage/imbibition fixtures.
   - Why backlog: large new capability, orthogonal to the met and energy chain. Its entry evidence (M4 rollback and history contract) already exists.
+
+- **[G35]** Dual porosity (roadmap M8) is contracted and implemented: mobile/immobile water and transfer, dual-porosity balance and rollback, kept distinct from Durner bimodal retention and the rejected dual-permeability model.
+  - Why backlog: large new capability with no downstream goal waiting on it. Its entry evidence (validated single-domain water state) exists. Added 2026-12-07; previously on the roadmap only.
+
+- **[G36]** The vapor water-flux forms accepted but not implemented in [M6_VAPOR_COVERAGE.md](master/M6_VAPOR_COVERAGE.md) are implemented with fixtures: prescribed-flux lower with a fixed-head upper (the reverse pair), and single prescribed-flux lower with a fixed-head or free-drainage partner.
+  - Why backlog: low leverage; no case or goal requests them yet.
 
 - **[G10]** Investigate the Robin refinement anomaly only if a real supported-use case shows it could change a decision; the current finding is nonblocking.
 
@@ -59,6 +76,9 @@ Dependency graph: `G32 -> [G20, G30]` (soft; clean base on `main`). G25 is compl
   - Trigger (ADR 0022): a request for adaptive dt on the met path, or a met case that fails parity.
 
 ## Completed
+
+- **[G32]** `feat/met-run-path` (orchestration 32) is merged into `main` through a PR.
+  - Result (2026-11-25): **complete**. Merged as PR #2 (`d1a2a18`) from `feat/tlevel-head-end-flux`, which was stacked on `feat/met-run-path` and also carried G25 (orchestration 33) and the PR review fixes.
 
 - **[G25]** At head-type ends (top in head mode, fixed-head bottom), the met path reports the end boundary fluxes `vTop` and `vBot` in the `TLInf` output form (`OUTPUT.FOR:25-54`) via `heat::vapor::output::{t_level_fluxes, t_level_fluxes_for_step}`, rather than the water solver's 0.0 fallback. The Rust `vTop`/`vBot` match the pinned Fortran `T_LEVEL.OUT` sidecar (`vapor_met_bare_soil_on_tlevel.json.gz`) for `vapor_met_bare_soil_on` per step and cumulatively; `vapor_met_tlevel_parity` checks this parity, while `vapor_met_balance` checks water-solve flux closure.
   - Result (2026-11-24): **complete**. Delivered by `ba96556` ([ADR 0023](../docs/decisions/0023-report-end-boundary-fluxes-in-the-tlinf-output-form.md)), `56b842a`, `a8bc3fc`, `9d35728`, `7a1fec8`, `661ec91`, `b72d5a7`, `0486164` ([M6_VAPOR_G25_TLEVEL_MEASUREMENT.md](master/M6_VAPOR_G25_TLEVEL_MEASUREMENT.md)), and `30423f3` (`criteria.json` v8, `8f9e78d1…`, entries `t_level_boundary_flux` and `t_level_cumulative_flux`). `vapor_met_tlevel_parity` (4/4), `vapor_met_parity` (5/5), and `vapor_met_balance` (3/3) pass; heads and solver outputs remain bit-identical (`water_solver.rs` and `atmospheric.rs` unchanged per D-1). Plan [EXECUTION_PLAN_33.md](EXECUTION_PLAN_33.md), board [STATE_33.md](STATE_33.md).
@@ -118,6 +138,9 @@ Dependency graph: `G32 -> [G20, G30]` (soft; clean base on `main`). G25 is compl
 - **[G22 umbrella]** Retained as the parent of G22.1–G22.6 in the coverage matrix; not a single executable goal.
   - Status: Parent
   - Reason: Completion rule and matrix live in [M6_VAPOR_COVERAGE.md](master/M6_VAPOR_COVERAGE.md).
+- **[G37]** Reproduced source defects (SD-001 to SD-006) are reported upstream.
+  - Status: Pruned (2026-12-07)
+  - Reason: depends on an external party and was not requested; the register records them locally.
 - **[G7]** Free-drainage end-row assessment.
   - Status: Pruned
   - Reason: superseded by G22.2-C6, which carried the same assessment inside G22.2 (closed 2026-11-23).
