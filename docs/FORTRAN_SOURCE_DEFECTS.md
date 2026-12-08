@@ -187,8 +187,7 @@ reproduces on purpose, so its output matches the reference program.
 - **Pinning test:** `meteo::energy::tests::source_defect_sd007_evapor_day_number_uses_model_time`
   (added by the G20 port, task 34.3.1). It asserts that, for `t` in hours, `DayNo` equals
   `mod(sngl(t),365.)` and not `mod(t/24,365.)`.
-- **Status:** reproduced by reading the source; not yet reproduced on the pinned build
-  (the energy-balance case does so); not reported upstream.
+- **Status:** found by source reading; the Rust port reproduces it; not reported upstream.
 - **Modern HYDRUS:**
   - **Version:** untested
   - **Date:** untested
