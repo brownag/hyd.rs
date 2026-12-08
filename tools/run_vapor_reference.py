@@ -38,6 +38,12 @@ T_LEVEL_FORMAT_170 = "format 170: f13.4,11e13.5,2e13.5,5e13.5,i7,e13.5,f11.3"
 T_LEVEL_HEADER_RE = re.compile(
     r"^\s*Time\s+rTop\s+rRoot\s+vTop\s+vRoot\s+vBot\b.*\bTLevel\b.*\bSnowLayer\s*$"
 )
+METEO_FORMAT_110 = "format 110: 8e13.5 (t, Rns, Rnl, Rn, SensFlux, LatEvap, HeatFl, Balance)"
+METEO_HEADER_RE = re.compile(
+    r"^\s*Time\s+Short\.Rad\.\s+Long\.Rad\.\s+Radiation\s+Sensible\s+Latent\s+Heat Flux\s+Balance\s*$"
+)
+METEO_FIELDS = ("time", "rns", "rnl", "rn", "sens_flux", "lat_evap", "heat_fl", "balance")
+METEO_ROW_WIDTH = 13 * len(METEO_FIELDS)
 T_LEVEL_FIELDS = (
     ("time", 0, 13, "float"),
     ("r_top", 13, 26, "float"),
@@ -291,6 +297,51 @@ def parse_t_level(source: str | Path) -> list[dict]:
     return rows
 
 
+def parse_meteo_out(source: str | Path) -> list[dict]:
+    """Parse METEO.OUT (lEnBal, not lMetDaily) format-110 rows after the header."""
+    if isinstance(source, Path):
+        if not source.is_file() or not source.stat().st_size:
+            raise RuntimeError(f"required output absent/empty: {source.name}")
+        text = source.read_text(errors="strict")
+    else:
+        text = source
+    if not text:
+        raise ValueError("empty METEO.OUT")
+
+    rows: list[dict] = []
+    in_table = False
+    ended = False
+    prev_time: float | None = None
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not in_table:
+            if METEO_HEADER_RE.match(raw):
+                in_table = True
+            continue
+        if not stripped or stripped.startswith("["):
+            continue
+        if stripped.lower() == "end":
+            ended = True
+            break
+        if "*" in raw:
+            raise ValueError("Fortran field overflow in METEO.OUT row")
+        if len(raw) < METEO_ROW_WIDTH:
+            raise ValueError(f"truncated METEO.OUT row (len={len(raw)} < {METEO_ROW_WIDTH})")
+        row = {name: finite_number(raw[13 * i:13 * (i + 1)], name) for i, name in enumerate(METEO_FIELDS)}
+        if prev_time is not None and row["time"] <= prev_time:
+            raise ValueError(f"duplicate or non-increasing time {row['time']} after {prev_time}")
+        prev_time = row["time"]
+        rows.append(row)
+
+    if not in_table:
+        raise ValueError("missing METEO.OUT format-110 header")
+    if not ended:
+        raise ValueError("METEO.OUT missing standalone end marker")
+    if not rows:
+        raise ValueError("METEO.OUT contains no data rows")
+    return rows
+
+
 def load_build(directory: Path) -> dict:
     build_path, staged_path = directory / "build-manifest.json", directory / "staging-manifest.json"
     build, staged = json.loads(build_path.read_text()), json.loads(staged_path.read_text())
@@ -347,7 +398,25 @@ def generate_met_case(dest: Path) -> None:
     (dest / "fixture.json").write_text(json.dumps(spec, indent=1) + "\n")
 
 
-def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None, balance: bool = False, tlevel: bool = False) -> Path:
+MET_ENBAL_CASE_ID = "vapor_met_enbal_bare_soil_on"
+
+
+def generate_met_enbal_case(dest: Path) -> None:
+    """Write the met case deck with lEnBal=t (lMetDaily=f) and a METEO.OUT runner output."""
+    generate_met_case(dest)
+    meteo = (dest / "Meteo.in").read_text()
+    old = "lEnBal lMetDaily\nf f\n"
+    if meteo.count(old) != 1:
+        raise ValueError(f"template drift: {old!r}")
+    (dest / "Meteo.in").write_text(meteo.replace(old, "lEnBal lMetDaily\nt f\n"))
+    spec = json.loads((dest / "fixture.json").read_text())
+    spec["case_id"] = MET_ENBAL_CASE_ID
+    spec["runner"]["data_prefix"] = MET_ENBAL_CASE_ID
+    spec["runner"]["outputs"].append({"name": "METEO.OUT", "marker": "end"})
+    (dest / "fixture.json").write_text(json.dumps(spec, indent=1) + "\n")
+
+
+def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None, balance: bool = False, tlevel: bool = False, meteo: bool = False) -> Path:
     case_dir = CASES / case_id
     spec = json.loads((case_dir / "fixture.json").read_text())
     if spec.get("case_id") != case_id:
@@ -355,12 +424,16 @@ def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None
     config = spec["runner"]
     produce_balance = balance or any(e["name"] == "BALANCE.OUT" for e in config["outputs"])
     produce_tlevel = tlevel or any(e["name"] == "T_LEVEL.OUT" for e in config["outputs"])
-    sidecar_mode = produce_balance or produce_tlevel
+    produce_meteo = meteo or any(e["name"] == "METEO.OUT" for e in config["outputs"])
+    sidecar_mode = produce_balance or produce_tlevel or produce_meteo
     output_path = FIXTURES / f"{case_id}.json"
     balance_path = FIXTURES / f"{case_id}_balance.json"
     tlevel_path = FIXTURES / f"{case_id}_tlevel.json.gz"
     if produce_balance and balance_path.exists():
         raise FileExistsError(f"refusing to overwrite balance fixture: {balance_path}")
+    meteo_path = FIXTURES / f"{case_id}_meteo.json.gz"
+    if produce_meteo and meteo_path.exists():
+        raise FileExistsError(f"refusing to overwrite meteo fixture: {meteo_path}")
     if produce_tlevel and tlevel_path.exists():
         raise FileExistsError(f"refusing to overwrite tlevel fixture: {tlevel_path}")
     if not sidecar_mode and output_path.exists():
@@ -397,6 +470,8 @@ def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None
         outputs_to_check.append({"name": "BALANCE.OUT", "marker": "Calculation time"})
     if produce_tlevel and not any(e["name"] == "T_LEVEL.OUT" for e in outputs_to_check):
         outputs_to_check.append({"name": "T_LEVEL.OUT", "marker": "end"})
+    if produce_meteo and not any(e["name"] == "METEO.OUT" for e in outputs_to_check):
+        outputs_to_check.append({"name": "METEO.OUT", "marker": "end"})
     for entry in outputs_to_check:
         path = run_dir / f"{prefix}\\{entry['name']}"
         if not path.is_file() or not path.stat().st_size:
@@ -409,6 +484,8 @@ def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None
             parsed[entry["name"]] = parse_balance(raw)
         elif entry["name"] == "T_LEVEL.OUT":
             parsed[entry["name"]] = parse_t_level(raw)
+        elif entry["name"] == "METEO.OUT":
+            parsed[entry["name"]] = parse_meteo_out(raw)
         else:
             parsed[entry["name"]] = parse_blocks(raw, entry["name"] == "NOD_INF_V.OUT")
     main_blocks = parsed["NOD_INF.OUT"]
@@ -421,7 +498,7 @@ def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None
         raise ValueError(f"{case_id}: selector vapor reachability disagrees with output availability")
     staged, build = load_build(build_dir)["staged"], load_build(build_dir)["build"]
     info = load_build(build_dir)
-    outputs_for_main = {n: p for n, p in outputs.items() if n not in ("BALANCE.OUT", "T_LEVEL.OUT")}
+    outputs_for_main = {n: p for n, p in outputs.items() if n not in ("BALANCE.OUT", "T_LEVEL.OUT", "METEO.OUT")}
     if not output_path.exists():
         record = {
             "schema_version": 1, "case_id": case_id, "source_matched": True,
@@ -463,6 +540,18 @@ def run_case(case_id: str, task_base: Path, build_dir: Path, timeout: int | None
         tlevel_path.parent.mkdir(parents=True, exist_ok=True)
         payload = (json.dumps(tlevel_record, indent=2, sort_keys=True) + "\n").encode()
         tlevel_path.write_bytes(deterministic_gzip(payload))
+    if produce_meteo:
+        meteo_record = {
+            "schema_version": 1, "case_id": case_id, "source_matched": True,
+            "evidence_class": "pinned-fortran-meteo",
+            "output_format": METEO_FORMAT_110,
+            "rows": parsed["METEO.OUT"],
+            "manifest": {"source_and_archive_sha256": staged["source_and_archive_sha256"], "patch_sha256": build["patch_sha256"], "executable_sha256": build["executable_sha256"], "build_manifest_sha256": info["build_manifest_sha256"], "staging_manifest_sha256": info["staging_manifest_sha256"], "compiler": build["gnu_fortran_version"], "host_os": build["host_os"], "host_architecture": build["host_architecture"], "flags": build["flags"], "command": command, "input_sha256": hashes, "output_sha256": {n: sha256(outputs[n]) for n in ("METEO.OUT", "NOD_INF.OUT", "NOD_INF_V.OUT") if n in outputs}, "selector_sha256": hashlib.sha256(selector.encode()).hexdigest(), "profile_sha256": sha256(case_dir / "PROFILE.DAT"), "runner_sha256": sha256(Path(__file__))}
+        }
+        meteo_path.parent.mkdir(parents=True, exist_ok=True)
+        meteo_path.write_bytes(deterministic_gzip((json.dumps(meteo_record, indent=2, sort_keys=True) + "\n").encode()))
+    if produce_meteo and not produce_balance and not produce_tlevel:
+        return meteo_path
     if produce_tlevel and not produce_balance:
         return tlevel_path
     return balance_path if (produce_balance and output_path.exists()) else output_path
@@ -477,6 +566,7 @@ def main(argv=None) -> int:
     parser.add_argument("--task-base", type=Path, required=True)
     parser.add_argument("--timeout-seconds", type=int)
     parser.add_argument("--balance", action="store_true", help="parse BALANCE.OUT and write <case>_balance.json")
+    parser.add_argument("--meteo", action="store_true", help="parse METEO.OUT and write <case>_meteo.json.gz")
     parser.add_argument("--tlevel", action="store_true", help="parse T_LEVEL.OUT and write <case>_tlevel.json.gz")
     args = parser.parse_args(argv)
     development = ROOT / ".development"
@@ -488,12 +578,12 @@ def main(argv=None) -> int:
     expected |= {f"vapor_nonuniform_step_{state}" for state in ("on", "off")}
     expected |= {f"vapor_{pair}_{state}" for pair in ("closed_flux", "flux_known") for state in ("on", "off")}
     expected |= {f"vapor_{pair}_{state}" for pair in ("dry_isothermal", "free_drainage") for state in ("on", "off")}
-    expected |= {"vapor_flux_fixedhead_wet_on", MET_CASE_ID}
+    expected |= {"vapor_flux_fixedhead_wet_on", MET_CASE_ID, MET_ENBAL_CASE_ID}
     if not set(cases) <= expected:
         parser.error(f"cases must be a subset of: {', '.join(sorted(expected))}")
     args.task_base.mkdir(parents=True, exist_ok=False)
     for case in cases:
-        print(f"wrote {run_case(case, args.task_base, args.build_dir.resolve(), args.timeout_seconds, args.balance, args.tlevel)}")
+        print(f"wrote {run_case(case, args.task_base, args.build_dir.resolve(), args.timeout_seconds, args.balance, args.tlevel, args.meteo)}")
     return 0
 
 

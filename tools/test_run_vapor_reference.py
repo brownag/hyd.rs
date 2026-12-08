@@ -634,5 +634,149 @@ class TLevelRunnerIntegrationTests(unittest.TestCase):
                 self.assertEqual(set(tl["manifest"]["output_sha256"].keys()), {"T_LEVEL.OUT", "NOD_INF.OUT", "NOD_INF_V.OUT"})
 
 
+METEO_HEADER = (
+    "\n     Time      Short.Rad.    Long.Rad.    Radiation    Sensible      Latent     Heat Flux     Balance\n"
+    "      [d]       [MJ/m2/d]    [MJ/m2/d]    [MJ/m2/d]    [MJ/m2/d]   [MJ/m2/d]    [MJ/m2/d]    [MJ/m2/d]\n\n"
+)
+
+
+def meteo_row(time=1.0, rns=20.0, rnl=-5.0, rn=15.0, sens=3.0, lat=10.0, heat=2.0, balance=0.0):
+    return "".join(f"{v:13.5E}" for v in (time, rns, rnl, rn, sens, lat, heat, balance))
+
+
+def sample_meteo_text(rows=None, end=True):
+    rows = [meteo_row(1.0), meteo_row(2.0, rn=-1.5)] if rows is None else rows
+    return METEO_HEADER + "\n".join(rows) + "\n" + ("end\n" if end else "")
+
+
+class MeteoParserTests(unittest.TestCase):
+    def test_good_rows(self):
+        rows = vapor.parse_meteo_out(sample_meteo_text())
+        self.assertEqual([r["time"] for r in rows], [1.0, 2.0])
+        self.assertEqual(list(rows[0]), list(vapor.METEO_FIELDS))
+        self.assertAlmostEqual(rows[1]["rn"], -1.5)
+        self.assertAlmostEqual(rows[0]["rnl"], -5.0)
+
+    def test_stops_at_end(self):
+        text = sample_meteo_text() + meteo_row(3.0) + "\n"
+        self.assertEqual(len(vapor.parse_meteo_out(text)), 2)
+
+    def test_malformed_row_rejected(self):
+        bad = meteo_row(1.0).replace("2.00000E+01", "2.0000XE+01")
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            vapor.parse_meteo_out(sample_meteo_text(rows=[bad]))
+
+    def test_short_overflow_nan_rejected(self):
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            vapor.parse_meteo_out(sample_meteo_text(rows=[meteo_row()[:-5]]))
+        with self.assertRaisesRegex(ValueError, "overflow"):
+            vapor.parse_meteo_out(sample_meteo_text(rows=[meteo_row().replace(" 2.00000E+01", "************")]))
+        with self.assertRaisesRegex(ValueError, "nonfinite"):
+            vapor.parse_meteo_out(sample_meteo_text(rows=[meteo_row().replace(" 2.00000E+01", "         NaN")]))
+
+    def test_missing_end_header_and_rows(self):
+        with self.assertRaisesRegex(ValueError, "end marker"):
+            vapor.parse_meteo_out(sample_meteo_text(end=False))
+        with self.assertRaisesRegex(ValueError, "header"):
+            vapor.parse_meteo_out(meteo_row() + "\nend\n")
+        with self.assertRaisesRegex(ValueError, "no data rows"):
+            vapor.parse_meteo_out(sample_meteo_text(rows=[]))
+
+    def test_non_increasing_time_rejected(self):
+        with self.assertRaisesRegex(ValueError, "non-increasing"):
+            vapor.parse_meteo_out(sample_meteo_text(rows=[meteo_row(1.0), meteo_row(1.0)]))
+
+
+class MetEnbalCaseTests(unittest.TestCase):
+    def test_generator_differs_from_met_case_only_in_enbal_line(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            vapor.generate_met_case(Path(a))
+            vapor.generate_met_enbal_case(Path(b))
+            for name in ("LEVEL_01.DIR", "SELECTOR.IN", "PROFILE.DAT", "ATMOSPH.IN"):
+                self.assertEqual((Path(a) / name).read_bytes(), (Path(b) / name).read_bytes(), name)
+            la, lb = (Path(a) / "Meteo.in").read_text().splitlines(), (Path(b) / "Meteo.in").read_text().splitlines()
+            diff = [(x, y) for x, y in zip(la, lb) if x != y]
+            self.assertEqual(len(la), len(lb))
+            self.assertEqual(diff, [("f f", "t f")])
+            self.assertEqual(la[la.index("f f") - 1], "lEnBal lMetDaily")
+            spec = json.loads((Path(b) / "fixture.json").read_text())
+            self.assertEqual(spec["case_id"], vapor.MET_ENBAL_CASE_ID)
+            self.assertEqual(spec["runner"]["data_prefix"], vapor.MET_ENBAL_CASE_ID)
+            self.assertEqual(spec["runner"]["outputs"][-1], {"name": "METEO.OUT", "marker": "end"})
+
+
+class MeteoRunnerIntegrationTests(unittest.TestCase):
+    BASE = str(vapor.ROOT / ".development/34.1.2/unit-test-never-created")
+    CASE = vapor.MET_ENBAL_CASE_ID
+
+    def test_main_accepts_meteo_flag_and_enbal_case(self):
+        called = []
+        argv = ["--case", self.CASE, "--build-dir", "unused", "--task-base", self.BASE, "--meteo"]
+        with mock.patch.object(vapor, "run_case", side_effect=lambda c, *a: called.append((c, a)) or Path(c)), \
+             mock.patch.object(Path, "mkdir"), mock.patch("builtins.print"), redirect_stderr(io.StringIO()):
+            self.assertEqual(vapor.main(argv), 0)
+        self.assertEqual(called[0][0], self.CASE)
+        self.assertEqual(called[0][1][3:], (False, False, True))
+
+    def _env(self, td, fixtures_prefill=()):
+        base = Path(td)
+        cases, fixtures, build_dir = base / "cases", base / "fixtures", base / "bd"
+        fixtures.mkdir()
+        vapor.generate_met_enbal_case(cases / self.CASE)
+        for n in fixtures_prefill:
+            (fixtures / n).write_text("existing\n")
+
+        def fake_run(cmd, cwd, text, capture_output, timeout):
+            (cwd / f"{self.CASE}\\NOD_INF.OUT").write_text(blocks([main_row(1, 0), main_row(2, -1)], (0, 24)))
+            (cwd / f"{self.CASE}\\NOD_INF_V.OUT").write_text(blocks([vapor_row(1, 0), vapor_row(2, -1)], (0, 24)))
+            (cwd / f"{self.CASE}\\METEO.OUT").write_text(sample_meteo_text())
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        mock_build = {"build": {"executable_sha256": "e", "patch_sha256": "p", "gnu_fortran_version": "g", "host_os": "l", "host_architecture": "x", "flags": []},
+                      "staged": {"source_and_archive_sha256": "s"}, "exe": build_dir / "hydrus-reference",
+                      "build_manifest_sha256": "bm", "staging_manifest_sha256": "sm"}
+        patches = [mock.patch.object(vapor, "CASES", cases), mock.patch.object(vapor, "FIXTURES", fixtures),
+                   mock.patch.object(vapor, "load_build", return_value=mock_build), mock.patch("subprocess.run", side_effect=fake_run)]
+        return base, fixtures, build_dir, patches
+
+    def test_writes_main_fixture_and_meteo_sidecar_when_neither_exists(self):
+        import tempfile, gzip, contextlib
+        with tempfile.TemporaryDirectory() as td:
+            base, fixtures, build_dir, patches = self._env(td)
+            with contextlib.ExitStack() as st:
+                for p in patches:
+                    st.enter_context(p)
+                out = vapor.run_case(self.CASE, base / "tb", build_dir, None)
+            self.assertEqual(out, fixtures / f"{self.CASE}_meteo.json.gz")
+            self.assertTrue((fixtures / f"{self.CASE}.json").is_file())
+            main = json.loads((fixtures / f"{self.CASE}.json").read_text())
+            self.assertNotIn("METEO.OUT", main["manifest"]["output_sha256"])
+            raw = out.read_bytes()
+            self.assertEqual(raw, vapor.deterministic_gzip(gzip.decompress(raw)))
+            rec = json.loads(gzip.decompress(raw))
+            self.assertEqual(rec["evidence_class"], "pinned-fortran-meteo")
+            self.assertEqual([r["time"] for r in rec["rows"]], [1.0, 2.0])
+            self.assertEqual(set(rec["manifest"]["output_sha256"]), {"METEO.OUT", "NOD_INF.OUT", "NOD_INF_V.OUT"})
+
+    def test_refuses_existing_sidecar_and_keeps_existing_main(self):
+        import tempfile, contextlib
+        with tempfile.TemporaryDirectory() as td:
+            base, fixtures, build_dir, patches = self._env(td, [f"{self.CASE}_meteo.json.gz"])
+            with contextlib.ExitStack() as st:
+                for p in patches:
+                    st.enter_context(p)
+                with self.assertRaisesRegex(FileExistsError, "refusing to overwrite meteo fixture"):
+                    vapor.run_case(self.CASE, base / "tb", build_dir, None, meteo=True)
+        with tempfile.TemporaryDirectory() as td:
+            base, fixtures, build_dir, patches = self._env(td, [f"{self.CASE}.json"])
+            with contextlib.ExitStack() as st:
+                for p in patches:
+                    st.enter_context(p)
+                vapor.run_case(self.CASE, base / "tb", build_dir, None, meteo=True)
+            self.assertEqual((fixtures / f"{self.CASE}.json").read_text(), "existing\n")
+            self.assertTrue((fixtures / f"{self.CASE}_meteo.json.gz").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()
