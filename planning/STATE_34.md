@@ -5,12 +5,12 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 
 ## Baseline (before wave 1)
 
-- [ ] `cargo test --workspace --no-fail-fast`: pending.
-- [ ] `cargo clippy --workspace --all-targets -- -D warnings`: pending.
-- [ ] `cargo fmt --all -- --check`: pending.
-- [ ] `python3 -m unittest discover -s tools -p 'test_*.py'`: pending.
-- [ ] The 31.2.1 reference build exists and its `hydrus-reference` hash is `87969711f9241b836ad04e24c1987c46e58de2c035d09270ef5c0a33b0519638` (directory present 2026-12-08; hash not yet rechecked).
-- [ ] D-11 baseline dump of every `MetRun`/`StepTrace` field for `vapor_met_bare_soil_on`, saved under `.development/34.0/`.
+- [x] `cargo test --workspace --no-fail-fast`: 717 passed, 0 failed, 4 ignored (2026-12-08).
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- [x] `cargo fmt --all -- --check`: clean.
+- [x] `python3 -m unittest discover -s tools -p 'test_*.py'`: 516 tests OK.
+- [x] The 31.2.1 reference build exists and its `hydrus-reference` SHA-256 is `87969711f9241b836ad04e24c1987c46e58de2c035d09270ef5c0a33b0519638` (rechecked 2026-12-08).
+- [x] D-11 baseline dump of `vapor_met_bare_soil_on`: `.development/34.0/d11_baseline.txt`, SHA-256 `4b0814813e49712bb0342e35faed52a5e050231b6cd84f674e70f143aa22e0bc`, deterministic across two runs. Harness: `.development/34.0/d11_dump.rs` (copy to `crates/hydrus-core/tests/zz_d11_dump.rs`, run `D11_OUT=<path> cargo test -p hydrus-core --release --test zz_d11_dump`, delete the copy; it prints only baseline fields with `{:?}`).
 - Code head at baseline: `123fd10`.
 
 ## Wave board
@@ -32,5 +32,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 | 7 | 34.7.1 record G20 done | pending | |
 
 ## Orchestrator log
+
+- 2026-12-08: baseline green. Wave 1 spawned (Sonnet, worktrees); both plans approved. Plan Recon anchors for `RadLongNet1`/`AeroRes` are off (source: `TIME.FOR:1068`, `:1088`); the audit records corrections.
 
 ## Task reports
