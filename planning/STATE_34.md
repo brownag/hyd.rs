@@ -22,9 +22,9 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 | 2 | 34.2.1 ADR 0024 and contract | done | `558543d`, `995258f`, `c94d33c`, `3268916` |
 | 2 | 34.2.2 enbal fixture, sidecar, schedule (D-17) | done | `e7435af` (runner), `767a668` (fixture) |
 | gate | G-0 off-grid decision (conditional) | done: D-17 replay schedule | |
-| 3 | 34.3.1 f32 energy ports | pending | |
-| 3 | 34.3.2 `lEnBal` heat boundary, `dtMaxT` | pending | |
-| 3 | 34.3.3 `WatFlow` `vTop` | pending | |
+| 3 | 34.3.1 f32 energy ports | done | `f37e6df` |
+| 3 | 34.3.2 `lEnBal` heat boundary, `dtMaxT` | done | `463cc34` |
+| 3 | 34.3.3 `WatFlow` `vTop` | done | `72fa9e6` |
 | 4 | 34.4.1 driver integration | pending | |
 | 5 | 34.5.1 trace, structural checks, measurement | pending | |
 | gate | G-1 user bounds approval | pending | |
@@ -36,6 +36,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 - 2026-12-08: baseline green. Wave 1 spawned (Sonnet, worktrees); both plans approved, both integrated. Wave-1 suites: cargo test, clippy, fmt green. Plan Recon anchors for `RadLongNet1`/`AeroRes` are off (source: `TIME.FOR:1068`, `:1088`); the audit records corrections.
 - 2026-12-08: plan amended with D-14..D-16 (re-scoped 34.2.1, 34.3.1, 34.3.3, 34.4.1) from the audit. Wave 2 spawned.
 - 2026-12-08 **G-0 triggered** (34.2.2, worktree commit `ab880e1`). The Fortran enbal run (exe `87969711…` verified) took 4322 steps, not 2400: dt 0.1 (step 1), then a constant `dtOpt`=0.055615 h, with 0.03-0.06 h steps at the 24 h print alignments; Iter=2 every step, no retries (RUN_INF.OUT). Mechanism: `dtMaxT` is `lEnBal`-only (`TEMPER.FOR:61-69`); the first `TmCont` call under `lMinStep` sets `dtOpt=min(dtMax,dtMaxT,dtInit)` (`TIME.FOR:8-10`) and with `ItMin=1`, Iter=2 it never changes after that; `dtMaxT` acts again only through `dtMax` at print alignment (`TIME.FOR:22-23`). Orchestrator scratch probes: deck dt 0.05 -> 6379 steps and dt 0.04 -> 7040 steps, min dt 0.03 h, so changing the deck dt does not restore a grid. Runner defect found: Fortran writes `Meteo.out`, the runner looks for `METEO.OUT` (case-sensitive), so the sidecar run fails. Raw run kept in the 34.2.2 worktree `.development/34.2.2/`.
+- 2026-12-08 Wave 3 spawned in parallel with the 34.2.2 re-run (disjoint files); all four integrated. D-18 recorded.
 - 2026-12-08 G-0 decision (user): "Replay schedule (Recommended)", recorded as D-17. 34.2.2 re-scoped (runner `RUN_INF` capture and case-insensitive `METEO.OUT`, then fixture); 34.5.1 amended; contract Time step section amended by the orchestrator. 34.2.1 integrated.
 
 ## Task reports
@@ -63,3 +64,20 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 - Schedule: 4322 steps = 4322 METEO rows; dt 0.032237-0.1; plateau 0.055615 h for 4218 steps; Iter=2 everywhere, all converged, no Iter at ItMin/ItMax. Print times 24..240 are step times.
 - Orchestrator verification: case deck differs from the met case only in the `lEnBal` line; met fixture SHA-256s unchanged; `tools.test_run_vapor_reference` 69 OK on branch.
 - Gotchas for 34.5.1: sidecar keys `rows` (`time, rns, rnl, rn, sens_flux, lat_evap, heat_fl, balance`) and `steps` (`t_level, time, dt, iter, it_cum, kod_t, kod_b, convergency`); t=0 is not a step.
+
+## 34.3.1
+- Status: done. `meteo/energy.rs` (new, 711 lines), `meteo/mod.rs` (+35: six `EnergyBalance*Unsupported` variants, re-exports), `lib.rs`; code `f37e6df`, record `3571480`.
+- Tests: `cargo test -p hydrus-core --lib meteo::` 52 OK (11 in `meteo::energy`, incl. `source_defect_sd007_evapor_day_number_uses_model_time`); clippy, fmt clean. Expected values from an untracked numpy-f32 script (`.development/34.3.1/expected.py` in the worktree); new tests use 1e-4 relative tolerance.
+- Orchestrator review: `Evapor` tail (`TIME.FOR:1036-1062`) and `UpdateEnergy` (`:1166-1218`) checked line by line against the port. `SC` reuses `radiation::SOLAR_CONSTANT`. Known differences: `acos` clamp, `cloudiness_factor` `nn>0` guard, `epsi_a` `.clamp` (NaN only).
+- Gotcha for 34.4.1: kernels do not raise `EnergyBalanceWaterRetryUnsupported`; the caller does.
+
+## 34.3.2
+- Status: done. `heat/config.rs` (+34), `heat/boundary.rs` (+9), `heat/transport.rs` (+100), `tests/heat_boundary.rs` (+70); code `463cc34`, record `6ef395a`.
+- Tests: `cargo test -p hydrus-core --release --test heat_boundary --test heat_config_contract --test heat_fortran_parity --test vapor_heat_boundary_parity`: 19, 12, 4, 9 OK (1 pre-existing ignore); no existing assertion changed.
+- Plan corrections at review: the source forces `kTopT=-1` (deck has `kTopT=1`), and the vapor solve needs the entry point; worker found two existing assertions of the `lEnBal` rejection, resolved by D-18 (separate constructor).
+- Gotchas: no test drives the new entry point through a full solve (34.4.1 covers it); `dt_max_t` takes `TempN`, `TempO` of the solved pass.
+
+## 34.3.3
+- Status: done. `atmospheric.rs` (+155: `watflow_v_top` field, helper, unit test); code `72fa9e6`, record `fb2edb1`. `water.rs`, `water_solver.rs` untouched.
+- Tests: `cargo test -p hydrus-core --lib atmospheric` 18 OK; `vapor_met_parity`, `vapor_met_balance`, `vapor_met_tlevel_parity` (release) 5, 3, 4 OK unchanged; D-11 dump byte-identical.
+- Mode: `kod<0` -> `Reset` row (vapor storage included), `kod>0` -> `Shift` form; the audit's four rows collapse because Rust holds one mode per solve. Read `step.watflow_v_top`, not `state.v_top`.

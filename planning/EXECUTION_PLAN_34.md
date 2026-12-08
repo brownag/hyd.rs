@@ -61,6 +61,8 @@ Source goal: [GOALS.md](GOALS.md) Circled G20 (2026-12-07 refresh, `fe159ef`).
 
 - **D-17 (2026-12-08, user, Gate G-0):** "Replay schedule (Recommended)". The case stays as D-2 defines it. Fortran's step schedule is not a 0.1 h grid (4322 steps: 0.1 h, then a constant `dtOpt`~0.0556 h set by `dtMaxT` at the first `TmCont` call, plus print-alignment steps; Iter=2, no retries). The fixture also pins Fortran's per-step schedule from `RUN_INF.OUT` (`TLevel, Time, dt, Iter, ItCum, KodT, KodB, Convergency`) in the `_meteo` sidecar under `steps`. The Rust test driver steps on that schedule. Replay rule: per-step `dt` is the printed `RUN_INF` `dt` (e12.5), except that the last step of each print interval ends exactly on the print time (`tFix-t`, as `TmCont` does). The measurement report discloses the residual time error. `dtMaxT` stays a diagnostic (D-3 holds: no step controller is added); a structural check compares Rust's step-1 `dtMaxT` with Fortran's step-2 `dt` (`dtOpt=min(dtMax,dtMaxT,dtInit)`, `TIME.FOR:8-10`) and reports, not asserts. The runner looks up `METEO.OUT` case-insensitively (Fortran writes `Meteo.out`). Supersedes the grid check in 34.2.2 and "2400 steps" in 34.5.1.
 
+- **D-18 (2026-12-08, orchestrator, 34.3.2):** `HeatConfig::new` keeps rejecting `lEnBal` (heat-only path, existing assertions unchanged). `HeatConfig::new_energy_balance` forces the Flux top (`HYDRUS.FOR:268`; the evidence deck has `kTopT=1`). The vapor solve under `lEnBal` goes through `solve_vapor_energy_balance_heat_transport(HeatConfig, ..., heat_flux, ...)`; the existing entry points reject an energy-balance config. `VaporConfig::new` still builds through `HeatConfig::new`, so 34.4.1 builds the `VaporConfig` from the deck with `l_en_bal=false` and holds a separate energy-balance `HeatConfig` for the heat solve.
+
 ## Recon facts (anchors)
 
 - **Main loop (`HYDRUS.FOR`):**
@@ -268,6 +270,7 @@ Within each wave the file sets are pairwise disjoint. In wave 3, only 34.3.1 edi
   - D-11 byte-identity on `vapor_met_bare_soil_on`.
 - Must edit: `heat/vapor/driver.rs`, `meteo/config.rs`, `meteo/forcing.rs`, `meteo/mod.rs` (the `lEnBal` error at `:112`).
 - Anchors: `HYDRUS.FOR:404-499`; `heat/vapor/driver.rs:147` and `step_atmospheric`; `meteo/config.rs:185`; `meteo/forcing.rs:88`.
+- Wave-3 API (read the 34.3.x reports in `STATE_34.md`): `meteo::energy::{evapor, update_energy, meteo_out_row, EvaporInput, EvaporOutput, UpdateEnergyInput, MeteoOutRow}`; `HeatConfig::new_energy_balance`, `heat::transport::{solve_vapor_energy_balance_heat_transport, dt_max_t}`; `VaporAtmosphericStep.watflow_v_top` (D-18). Raise `EnergyBalanceWaterRetryUnsupported` when a trial reports `retries > 0` under `lEnBal`. Retire `SurfaceEnergyBalanceUnsupported`.
 - Acceptance: `cargo test -p hydrus-core --lib meteo::` and `cargo test -p hydrus-core --lib heat::vapor::` pass; the met parity, balance and T-level suites pass unchanged in release; the D-11 dump is byte-identical; clippy is clean.
 
 ### 34.5.1 Trace, structural checks and measurement report
