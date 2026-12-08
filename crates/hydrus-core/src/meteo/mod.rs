@@ -24,7 +24,7 @@ pub use energy::{
     aero_res, evapor, meteo_out_row, rad_long_net1, soil_surface_resistance, surface_albedo,
     update_energy, EvaporInput, EvaporOutput, MeteoOutRow, UpdateEnergyInput,
 };
-pub use forcing::{AtmosphericRecord, MetForcing, MetForcingError};
+pub use forcing::{AtmosphericRecord, EnergyMeteo, MetForcing, MetForcingError};
 pub use series::{parse_meteo_deck, MeteoRecord};
 
 use core::fmt;
@@ -58,8 +58,6 @@ pub enum MeteoError {
         wind_height: f32,
         temp_height: f32,
     },
-    /// Surface energy balance iteration is deferred to G20.
-    SurfaceEnergyBalanceUnsupported,
     /// `lMetDaily=t` is outside the energy-balance scope.
     EnergyBalanceDailyMeteoUnsupported,
     /// `iRadiation` other than 1 is outside the energy-balance scope.
@@ -125,9 +123,6 @@ impl fmt::Display for MeteoError {
                 f,
                 "crop height {crop_height} cm exceeds measurement heights (wind={wind_height} cm, temp={temp_height} cm)"
             ),
-            Self::SurfaceEnergyBalanceUnsupported => {
-                write!(f, "surface energy balance (lEnBal) is deferred to G20")
-            }
             Self::EnergyBalanceDailyMeteoUnsupported => {
                 write!(f, "energy balance with daily meteorological records is unsupported")
             }
