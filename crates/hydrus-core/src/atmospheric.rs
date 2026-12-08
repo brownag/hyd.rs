@@ -1,5 +1,6 @@
 //! Minimal in-memory atmospheric boundary scheduling.
 use crate::forcing::{AtmosphericRates, ForcingSchedule, VaporAtmosphericCoupling};
+use crate::heat::vapor::water::{vapor_upper_flux_row, VaporWaterRowsInput};
 use crate::heat::vapor::{VaporWaterContext, VaporWaterTrial};
 use crate::hydraulics::{BoundaryCondition, BoundaryRow};
 use crate::water_solver::solve_vapor_water_trial;
@@ -437,6 +438,16 @@ pub struct VaporAtmosphericStep {
     pub switches: Vec<VaporSwitchRecord>,
     /// The kept trial is in flux mode with top head below `hCritA` (clamp not applied).
     pub below_critical_head: bool,
+    /// The `vTop` `WatFlow` last assigned, positive outward: the `UpdateEnergy` input (ADR 0024).
+    ///
+    /// Evaluated from the kept trial's start-of-last-iteration state (`pre_solve_heads`,
+    /// `pre_solve_liquid_water_contents`, `properties`), not the converged heads, so it is
+    /// not `trial_v_top`. Flux mode gives the `Reset` value `-ST*h[N-1]-RT*h[N]+PT`
+    /// (`WATFLOW.FOR:293`, vapor storage included); head mode gives the `Shift` value
+    /// (`:400-407`). Mode mapping: see `watflow_v_top`. Stored only; never fed back.
+    ///
+    /// Known difference: the source rounds with `sngl`/`real`; this is f64.
+    pub watflow_v_top: f64,
 }
 
 /// Port of `Shift` top block (`WATFLOW.FOR:392-426`) with `TopInF` true, `WLayer` false.
@@ -507,6 +518,68 @@ fn trial_v_top(state: &WaterState, input: WaterStepInput<'_>, trial: &VaporWater
             / 2.0
             / trial.timestep
         - input.sink[n - 1] * dx / 2.0
+}
+
+/// The `vTop` that `WatFlow` last assigned, rebuilt from the kept trial's stored
+/// start-of-last-iteration state (`pre_solve_*`, `properties`); positive outward.
+///
+/// Mode mapping (audit section 4). The source value depends on `KodTop` at `Shift` entry of
+/// the last iteration, which here is the mode the kept trial was solved with
+/// (`solved_kod`; Rust holds one mode for all iterations of a solve):
+/// - `solved_kod > 0` (head): the `Shift` expression (`WATFLOW.FOR:400-407`, no vapor
+///   storage term). Audit row 2, and row 3 (flux flipped to `-4` by `Shift`; the value is
+///   computed before the flip) is the same expression.
+/// - `solved_kod < 0` (flux): the `Reset` value `-ST*h[N-1]-RT*h[N]+PT` before
+///   `PT=PT-rTop` (`WATFLOW.FOR:293`), vapor storage included. Audit row 1, and row 4
+///   (`Shift` `else` branch flips to head but assigns no `vTop`) is the same value.
+///
+/// A mode change between Picard iterations of one solve cannot be told apart in Rust and is
+/// not represented.
+fn watflow_v_top(
+    state: &WaterState,
+    input: WaterStepInput<'_>,
+    context: &VaporWaterContext<'_>,
+    trial: &VaporWaterTrial,
+    solved_kod: i8,
+) -> Result<f64, VaporAtmosphericError> {
+    let n = trial.pre_solve_heads.len();
+    let x = input.mesh.coordinates();
+    let h = &trial.pre_solve_heads;
+    let properties = &trial.properties;
+    let rows_input = VaporWaterRowsInput {
+        coordinates: x,
+        gravity: input.mesh.inclination_cosine(),
+        liquid_conductivities: &properties.liquid_conductivities,
+        effective_capacities: &properties.effective_hydraulic_capacities,
+        heads_new: h,
+        liquid_water_old: state.water_contents(),
+        liquid_water_new: &trial.pre_solve_liquid_water_contents,
+        vapor_water_old: context.old.vapor_contents,
+        vapor_water_new: &properties.vapor_contents,
+        temperatures: context.temperature_estimate,
+        sink: input.sink,
+        timestep: trial.timestep,
+        vapor: properties,
+    };
+    if solved_kod < 0 {
+        let row = vapor_upper_flux_row(&rows_input, input.face_averaging)
+            .map_err(WaterStepError::from)?;
+        return Ok(-row.lower * h[n - 2] - row.diagonal * h[n - 1] + row.rhs);
+    }
+    let dx = x[n - 1] - x[n - 2];
+    let dt = trial.timestep;
+    let mean = |v: &[f64]| (v[n - 1] + v[n - 2]) / 2.0;
+    let theta_new = trial.pre_solve_liquid_water_contents[n - 1];
+    let theta_old = state.water_contents()[n - 1];
+    let temperature = context.temperature_estimate;
+    Ok(-mean(&properties.liquid_conductivities)
+        * ((h[n - 1] - h[n - 2]) / dx + input.mesh.inclination_cosine())
+        - (theta_new - theta_old) * dx / 2.0 / dt
+        - input.sink[n - 1] * dx / 2.0
+        - mean(&properties.vapor_head_conductivities) * (h[n - 1] - h[n - 2]) / dx
+        - mean(&properties.vapor_thermal_conductivities)
+            * (temperature[n - 1] - temperature[n - 2])
+            / dx)
 }
 
 /// Vapor-coupled atmospheric step decomposed into the existing Flux/Head pairs.
@@ -662,6 +735,7 @@ pub fn advance_atmospheric_step_vapor(
     {
         cursor += 1;
     }
+    let watflow_v_top = watflow_v_top(state, step_input, &context, &trial, kod)?;
     Ok(VaporAtmosphericStep {
         below_critical_head: kod < 0 && top_head < h_crit_a,
         state: VaporAtmosphericState {
@@ -674,6 +748,7 @@ pub fn advance_atmospheric_step_vapor(
             event_cursor: cursor,
         },
         switches,
+        watflow_v_top,
         trial,
     })
 }
@@ -1047,6 +1122,86 @@ mod tests {
             assert_eq!((record.from_kod, record.to_kod), (-4, 4));
             assert!(!record.second_shift_would_flip);
             assert!((step.trial.candidate.heads()[2] - H_CRIT).abs() < 1.0e-6);
+        }
+
+        /// Hand assembly of `vTop` from the net forms (audit section 4) at the stored
+        /// start-of-last-iteration state; `vapor_storage` is the `Reset`-only term.
+        fn hand_v_top(step: &VaporAtmosphericStep, top: f64, with_vapor_storage: bool) -> f64 {
+            let model = VanGenuchtenModel::new(
+                VanGenuchtenParameters::new(0.05, 0.45, 0.04, 1.6, 1.0e-5).unwrap(),
+            )
+            .unwrap();
+            let heads_old = [-100.0, -100.0, top];
+            let theta_old: Vec<f64> = heads_old
+                .iter()
+                .map(|h| model.evaluate(*h).unwrap().theta)
+                .collect();
+            let conductivities: Vec<f64> = heads_old
+                .iter()
+                .map(|h| model.evaluate(*h).unwrap().conductivity)
+                .collect();
+            let capacities: Vec<f64> = heads_old
+                .iter()
+                .map(|h| model.evaluate(*h).unwrap().capacity)
+                .collect();
+            let vapor_old = kernels::evaluate(&VaporPrimitiveInput {
+                heads: &heads_old,
+                temperatures: &[20.0; 3],
+                liquid_water_contents: &theta_old,
+                liquid_conductivities: &conductivities,
+                liquid_capacities: &capacities,
+                material_indices: &[0; 3],
+                saturated_water_contents: &[0.45],
+                x_conv: 1.0,
+                t_conv: 1.0,
+            })
+            .unwrap();
+            let t = &step.trial;
+            let p = &t.properties;
+            let (hn, hm) = (t.pre_solve_heads[2], t.pre_solve_heads[1]);
+            let (dx, half, dt, grav) = (0.5, 0.25, 0.1, 1.0);
+            let temperature = [20.0_f64; 3];
+            let liquid = (p.liquid_conductivities[2] + p.liquid_conductivities[1]) / 2.0;
+            let vap_h = (p.vapor_head_conductivities[2] + p.vapor_head_conductivities[1]) / 2.0;
+            let vap_t =
+                (p.vapor_thermal_conductivities[2] + p.vapor_thermal_conductivities[1]) / 2.0;
+            let mut v = -(liquid + vap_h) * (hn - hm) / dx
+                - liquid * grav
+                - (t.pre_solve_liquid_water_contents[2] - theta_old[2]) * half / dt
+                - vap_t * (temperature[2] - temperature[1]) / dx;
+            if with_vapor_storage {
+                v -= (p.vapor_contents[2] - vapor_old.vapor_contents[2]) * half / dt;
+            }
+            v
+        }
+
+        #[test]
+        fn watflow_v_top_matches_hand_assembly_in_both_modes() {
+            // Flux mode: no switch, Reset form with vapor storage.
+            let dry = AtmosphericRates {
+                precipitation: 0.0,
+                evaporation: 1.0e-6,
+            };
+            let flux = run(-100.0, dry, VaporAtmosphericState::new(), coupling()).unwrap();
+            assert_eq!(flux.state.kod_top, -4);
+            let expected = hand_v_top(&flux, -100.0, true);
+            assert!((flux.watflow_v_top - expected).abs() <= 1.0e-12 * (1.0 + expected.abs()));
+            assert_ne!(flux.watflow_v_top, flux.state.v_top);
+            // Head mode: Shift form, no vapor storage term.
+            let evaporation = AtmosphericRates {
+                precipitation: 0.0,
+                evaporation: 1.0e-2,
+            };
+            let head = run(
+                -104.5,
+                evaporation,
+                VaporAtmosphericState::new(),
+                coupling(),
+            )
+            .unwrap();
+            assert_eq!(head.state.kod_top, 4);
+            let expected = hand_v_top(&head, -104.5, false);
+            assert!((head.watflow_v_top - expected).abs() <= 1.0e-12 * (1.0 + expected.abs()));
         }
 
         #[test]
