@@ -20,8 +20,8 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 | 1 | 34.1.1 source audit | done | `c57ccf2` |
 | 1 | 34.1.2 runner `--meteo` mode | done | `a936bca` |
 | 2 | 34.2.1 ADR 0024 and contract | pending | |
-| 2 | 34.2.2 enbal fixture, sidecar, grid check | pending | |
-| gate | G-0 off-grid decision (conditional) | pending | |
+| 2 | 34.2.2 enbal fixture, sidecar, grid check | stopped at G-0 | |
+| gate | G-0 off-grid decision (conditional) | **triggered, awaiting user** | |
 | 3 | 34.3.1 f32 energy ports | pending | |
 | 3 | 34.3.2 `lEnBal` heat boundary, `dtMaxT` | pending | |
 | 3 | 34.3.3 `WatFlow` `vTop` | pending | |
@@ -35,6 +35,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 
 - 2026-12-08: baseline green. Wave 1 spawned (Sonnet, worktrees); both plans approved, both integrated. Wave-1 suites: cargo test, clippy, fmt green. Plan Recon anchors for `RadLongNet1`/`AeroRes` are off (source: `TIME.FOR:1068`, `:1088`); the audit records corrections.
 - 2026-12-08: plan amended with D-14..D-16 (re-scoped 34.2.1, 34.3.1, 34.3.3, 34.4.1) from the audit. Wave 2 spawned.
+- 2026-12-08 **G-0 triggered** (34.2.2, worktree commit `ab880e1`). The Fortran enbal run (exe `87969711…` verified) took 4322 steps, not 2400: dt 0.1 (step 1), then a constant `dtOpt`=0.055615 h, with 0.03-0.06 h steps at the 24 h print alignments; Iter=2 every step, no retries (RUN_INF.OUT). Mechanism: `dtMaxT` is `lEnBal`-only (`TEMPER.FOR:61-69`); the first `TmCont` call under `lMinStep` sets `dtOpt=min(dtMax,dtMaxT,dtInit)` (`TIME.FOR:8-10`) and with `ItMin=1`, Iter=2 it never changes after that; `dtMaxT` acts again only through `dtMax` at print alignment (`TIME.FOR:22-23`). Orchestrator scratch probes: deck dt 0.05 -> 6379 steps and dt 0.04 -> 7040 steps, min dt 0.03 h, so changing the deck dt does not restore a grid. Runner defect found: Fortran writes `Meteo.out`, the runner looks for `METEO.OUT` (case-sensitive), so the sidecar run fails. Raw run kept in the 34.2.2 worktree `.development/34.2.2/`.
 
 ## Task reports
 
