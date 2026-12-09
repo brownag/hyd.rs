@@ -25,7 +25,7 @@ use vapor_met::{MetRun, RunOptions, ENBAL_CASE, VAPOR_FIELDS};
 const FIXTURE_SHA256: &str = "eef76873f9f24d619c0802e90b5c1332c58d2d8187da0107d73dfc9e8c5ae69e";
 const SIDECAR_SHA256: &str = "3ecbfcb3780fe51cf3da6e97d5ead4b128183211f610f25f91d6e47adf2798d7";
 const EXECUTABLE_SHA256: &str = "87969711f9241b836ad04e24c1987c46e58de2c035d09270ef5c0a33b0519638";
-const CRITERIA_SHA256: &str = "ba0e5d5a6a0cef5e9159c07d7c72a8e245f4de62dd43f4950bcef7115f08d3a7";
+const CRITERIA_SHA256: &str = "48b2b5fa802d3c507df7a044110fe88571682f8ddbe9c2139925f25bb462b7a9";
 const STEP_COUNT: usize = 4322;
 const TERMS: [&str; 7] = [
     "rns",
@@ -588,4 +588,163 @@ fn measure_enbal() {
     }
     fs::write(dir.join("measurement.txt"), &t).unwrap();
     eprintln!("{t}");
+}
+
+// ----------------------------------------------------------------------------------------------
+// Asserting parity tests (bounds read from criteria.json, never hard-coded here)
+// ----------------------------------------------------------------------------------------------
+
+fn load_criteria() -> &'static Value {
+    static CRIT: OnceLock<Value> = OnceLock::new();
+    CRIT.get_or_init(|| {
+        let path = ref_dir().join("criteria.json");
+        assert_eq!(
+            sha256_hex(&path),
+            CRITERIA_SHA256,
+            "criteria.json SHA-256 differs from the pinned value"
+        );
+        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap()
+    })
+}
+
+/// `absolute` of `checks.<name>`, after asserting the entry is `relative 0`, `scale none`, MJ/m2/d.
+fn load_energy_bound(name: &str) -> f64 {
+    let entry = &load_criteria()["checks"][name];
+    assert!(entry.is_object(), "criteria.json missing checks.{name}");
+    assert_eq!(entry["relative"].as_f64(), Some(0.0), "{name}.relative");
+    assert_eq!(entry["scale"], "none", "{name}.scale");
+    assert_eq!(entry["unit"], "MJ/m2/d", "{name}.unit");
+    let absolute = entry["absolute"].as_f64().expect("absolute number");
+    assert!(absolute.is_finite() && absolute >= 0.0, "{name}.absolute");
+    absolute
+}
+
+/// The 12 met fields at the fixture print times under the existing `fields` rules, applied as
+/// `vapor_met_parity.rs` does: `bound = max(absolute + relative*|ref|, fraction*max|ref| per
+/// field/time)`, raised by `ulp_multiple * ulp32(T) * max(con_vt, 3 nodes) / dx_min` when present.
+#[test]
+fn enbal_met_fields_pass_existing_criteria() {
+    let (run, _) = met_run();
+    let fixture = load_fixture();
+    let crit = load_criteria();
+    assert_eq!(vec_f64(&fixture["time_points"]), run.time_points);
+    assert_eq!(vec_f64(&fixture["node_depths"]), run.node_depths);
+    let temperature = matrix(&fixture["temperature_c"]);
+    let con_vt = matrix(&fixture["vapor_fields"]["con_vt"]);
+    let dx_min = min_adjacent_dx(&run.node_depths);
+    type FieldRows<'a> = (&'a str, &'a Vec<Vec<f64>>, Vec<Vec<f64>>);
+    let mut fields: Vec<FieldRows> = vec![
+        ("head", &run.head, matrix(&fixture["head"])),
+        (
+            "liquid_moisture",
+            &run.liquid_moisture,
+            matrix(&fixture["liquid_moisture"]),
+        ),
+        (
+            "temperature_c",
+            &run.temperature_c,
+            matrix(&fixture["temperature_c"]),
+        ),
+    ];
+    for name in VAPOR_FIELDS {
+        fields.push((
+            name,
+            &run.vapor[name],
+            matrix(&fixture["vapor_fields"][name]),
+        ));
+    }
+    assert_eq!(fields.len(), 12);
+    let mut failures = Vec::new();
+    for (name, cand, reference) in fields {
+        let c = &crit["fields"][name];
+        let absolute = c["absolute"].as_f64().expect("absolute");
+        let relative = c["relative"].as_f64().expect("relative");
+        let fraction = c["zero_rule"]["fraction"].as_f64();
+        let ulp = c["zero_rule"]["ulp_multiple"].as_f64();
+        assert_eq!(cand.len(), reference.len(), "{name}: time-row count");
+        for (ti, &time) in run.time_points.iter().enumerate() {
+            assert_eq!(cand[ti].len(), reference[ti].len(), "{name}@{time}: shape");
+            let floor = fraction.map_or(0.0, |f| {
+                f * reference[ti].iter().fold(0.0_f64, |m, r| m.max(r.abs()))
+            });
+            for i in 0..reference[ti].len() {
+                let (cv, r) = (cand[ti][i], reference[ti][i]);
+                let mut bound = (absolute + relative * r.abs()).max(floor);
+                if let Some(m) = ulp {
+                    let lo = i.saturating_sub(1);
+                    let hi = (i + 1).min(con_vt[ti].len() - 1);
+                    let cmax = con_vt[ti][lo..=hi]
+                        .iter()
+                        .fold(0.0_f64, |a, v| a.max(v.abs()));
+                    bound = bound.max(m * ulp32(temperature[ti][i]) * cmax / dx_min[i]);
+                }
+                let err = (cv - r).abs();
+                if !(cv.is_finite() && err <= bound) {
+                    failures.push(format!(
+                        "{name} time {time} node {} depth {}: rust {cv:e} fortran {r:e} |diff| {err:e} > bound {bound:e}",
+                        i + 1,
+                        run.node_depths[i]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} field rows fail:\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+#[test]
+fn enbal_energy_terms_match_fortran_per_step() {
+    let (run, _) = met_run();
+    let sidecar = load_sidecar();
+    let rows = sidecar["rows"].as_array().unwrap();
+    assert_eq!(run.steps.len(), rows.len());
+    for (term, check) in [
+        ("rns", "meteo_energy_rns"),
+        ("rnl", "meteo_energy_rnl"),
+        ("rn", "meteo_energy_rn"),
+        ("sens_flux", "meteo_energy_sens_flux"),
+        ("lat_evap", "meteo_energy_lat_evap"),
+        ("heat_fl", "meteo_energy_heat_fl"),
+    ] {
+        let bound = load_energy_bound(check);
+        for (i, (step, row)) in run.steps.iter().zip(rows).enumerate() {
+            let rust = term_of(step.energy.as_ref().expect("energy row"), term);
+            let fortran = row[term].as_f64().expect("sidecar term");
+            let diff = (rust - fortran).abs();
+            assert!(
+                rust.is_finite() && diff <= bound,
+                "{check}: term {term} step {} time {} (sidecar time {}): rust {rust:e} fortran {fortran:e} |diff| {diff:e} > bound {bound:e}",
+                i + 1,
+                step.time,
+                row["time"]
+            );
+        }
+    }
+}
+
+#[test]
+fn enbal_balance_closure_on_every_rust_step() {
+    let (run, _) = met_run();
+    let bound = load_energy_bound("meteo_energy_balance_closure");
+    assert_eq!(run.steps.len(), STEP_COUNT);
+    for (i, step) in run.steps.iter().enumerate() {
+        let balance = term_of(step.energy.as_ref().expect("energy row"), "balance");
+        assert!(
+            balance.is_finite() && balance.abs() <= bound,
+            "meteo_energy_balance_closure: step {} time {}: |Balance_rust| {:e} > bound {bound:e}",
+            i + 1,
+            step.time,
+            balance.abs()
+        );
+    }
 }
