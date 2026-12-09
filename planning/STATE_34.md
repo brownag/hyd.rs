@@ -29,7 +29,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 | 5 | 34.5.1 trace, structural checks, measurement | done | `42abc22`, `f6b2ec8`; report `e67bbad` |
 | gate | G-1 user bounds approval | done: D-13 | |
 | 6 | 34.6.1 criteria v10, rebind, asserting tests | done | `1f83f7c` |
-| 7 | 34.7.1 record G20 done | pending | |
+| 7 | 34.7.1 record G20 done | done | `5cd9a39`, `e9b81b1` |
 
 ## Orchestrator log
 
@@ -111,3 +111,11 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 - Tests (release, one command over the seven binaries): vapor_fortran_parity 19, vapor_heat_boundary_parity 9 (+1 ignored), vapor_met_enbal_parity 7 (+1 ignored), vapor_met_parity 3, vapor_met_tlevel_parity 4, vapor_nonuniform_parity 5, vapor_nonuniform_timestep_controller 1 (+1 ignored); 0 failed. Python unittest discover: 528 OK. `grep -rn ba0e5d5a crates/` empty; clippy -D warnings and fmt clean.
 - All D-13 bounds pass on first run; no assertion failed.
 - Deviations: none.
+
+## 34.7.1
+- Status: done. Commits `5cd9a39` (acceptance, coverage, GOALS), `e9b81b1` (README); task record in the following `docs(planning)` commit.
+- Files: `planning/master/M6_ENERGY_BALANCE_ACCEPTANCE.md` (new, 105 lines); `planning/master/M6_VAPOR_COVERAGE.md` (line 40 only); `planning/GOALS.md` (G20 entry removed from Circled, added to Completed above G33); `README.md` (line 23 row, line 26 "Not yet implemented" phrase removed).
+- Status line per coordinator Q1; acceptance cites contract `## Rejected` for typed errors (restored in `2056933`, Q2). Commit IDs checked against `git log` (all 18 wave-board IDs resolve).
+- Link check: every relative link in the new and changed text resolves with `test -e` (14 links, all OK).
+- Numbers and hashes copied from `criteria.json`, the measurement report and STATE; fixture, sidecar and criteria SHA-256s verified on disk.
+- Deviations: (1) Circled section: G20 entry removed, but G22.2-C7 is also in that section, so the section keeps G22.2-C7 instead of the one-line "None." text from Q3; the coordinator should confirm whether G22.2-C7 stays circled. (2) Crops are listed under Not claimed without a typed error, because the contract defines none for crops.
