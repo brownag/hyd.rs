@@ -28,7 +28,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 | 4 | 34.4.1 driver integration | done | `1774a55`, `95c5ae9` |
 | 5 | 34.5.1 trace, structural checks, measurement | done | `42abc22`, `f6b2ec8`; report `e67bbad` |
 | gate | G-1 user bounds approval | done: D-13 | |
-| 6 | 34.6.1 criteria v10, rebind, asserting tests | pending | |
+| 6 | 34.6.1 criteria v10, rebind, asserting tests | done | `1f83f7c` |
 | 7 | 34.7.1 record G20 done | pending | |
 
 ## Orchestrator log
@@ -40,6 +40,7 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 - 2026-12-08 Wave 4 (34.4.1) verified and done. Wave-end suites (serial): cargo test 737 passed, 0 failed, 4 ignored; clippy, fmt clean; Python 528 OK; D-11 dump byte-identical. Orchestrator review: `energy_meteo` matches `MeteoInt(3)` (`TIME.FOR:895-904`) incl. the `lEnBal` `Rad`/`SunHours` overrides. Open risk for 34.5.1: the record window chosen when `t` equals a record time exactly (step-valued `Rad`, `SunHours`, `Prec` at 24 h boundaries); measure, do not tune. Wave 5 spawned.
 - 2026-12-08 Wave 5 (34.5.1) verified. Structural tests 4 passed (1 ignored measurement), 0.37 s. Wave-end suites (serial): cargo test 740 passed, 1 failed, 5 ignored; the failure was `allocation_contract::fixed_size_steps_allocate_nothing_after_setup` (left 4, right 0), which passed 7 of 7 reruns (parallel and `--test-threads=1`). Diagnosis: a global `ALLOCATIONS` counter counts allocations from every thread, so harness output threads can allocate inside the counting window. A pre-existing flake, unrelated to plan 34 (wave 5 touched only met test files); logged as discovered work, not fixed here. Clippy, fmt clean; Python 528 OK; D-11 identical. Measurement: all 12 met fields pass current bounds (worst `temperature_c` 0.120); energy terms max 0.14-0.58% of peak; Balance closure max 1.526e-5 for both. G-1 presented.
 - 2026-12-08 G-1 decision (user): energy terms option B (2x measured), Balance closure 5e-5; recorded as D-13. Wave 6 spawned.
+- 2026-12-08 Wave 6 (34.6.1) verified: criteria v10 sha256 `48b2b5fa802d3c507df7a044110fe88571682f8ddbe9c2139925f25bb462b7a9`; diff is the seven D-13 entries plus the revision note; six pin files change by the hash line only. Wave-end suites (serial): cargo test 744 passed, 0 failed, 5 ignored; clippy, fmt clean; Python 528 OK; D-11 identical. (Earlier reports swapped two labels: `vapor_met_parity` has 3 tests, `vapor_met_balance` 5.) Wave 7 spawned.
 - 2026-12-08 G-0 decision (user): "Replay schedule (Recommended)", recorded as D-17. 34.2.2 re-scoped (runner `RUN_INF` capture and case-insensitive `METEO.OUT`, then fixture); 34.5.1 amended; contract Time step section amended by the orchestrator. 34.2.1 integrated.
 
 ## Task reports
