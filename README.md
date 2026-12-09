@@ -20,10 +20,10 @@ read HYDRUS input files. You drive it from Rust.
 | Solute transport | Advection–dispersion, sequential reaction chains, equilibrium and kinetic sorption, per-species mass accounting; driven by accepted water states | [Solute evidence](planning/master/PHASE_5_SOLUTE_EVIDENCE.md) |
 | Heat transport | Conduction and convection coupled one way to the accepted water step; default and Campbell conductivity | [Heat acceptance](planning/master/M6_HEAT_ACCEPTANCE.md) |
 | Vapor flow | Isothermal and thermal vapor flux coupled to water and heat, with supported boundary pairs | [Vapor coverage](planning/master/M6_VAPOR_COVERAGE.md) |
-| Meteorological forcing | Daily `Meteo.in` series, net radiation, potential evaporation, and atmospheric switching with vapor (`MetForcing`, `VaporWaterHeatDriver::step_atmospheric`) | [Met acceptance](planning/master/M6_VAPOR_G22_3_ACCEPTANCE.md) |
+| Meteorological forcing | Daily `Meteo.in` series, net radiation, potential evaporation, and atmospheric switching with vapor (`MetForcing`, `VaporWaterHeatDriver::step_atmospheric`), and the surface energy balance for bare soil (`lEnBal`, `lMetDaily=f`) | [Met acceptance](planning/master/M6_VAPOR_G22_3_ACCEPTANCE.md), [energy balance acceptance](planning/master/M6_ENERGY_BALANCE_ACCEPTANCE.md) |
 
 Unsupported options are rejected with an error, never silently ignored. Not yet
-implemented: surface energy balance, hysteresis, dual porosity, hydraulic models
+implemented: hysteresis, dual porosity, hydraulic models
 other than van Genuchten, and reading or writing HYDRUS input and output files.
 See [goals](planning/GOALS.md) and the [roadmap](planning/master/ROADMAP_AND_RISKS.md).
 
