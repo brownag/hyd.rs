@@ -101,3 +101,11 @@ Branch: `feat/energy-balance` (stacked on `docs/goals-refresh-readme` at `123fd1
 - Headline: all 12 met fields pass current bounds (worst error/bound `temperature_c` 0.120). Energy-term max abs diffs (MJ/m2/d): Rns 0.125, Rnl 0.023, Rn 0.121, SensFlux 0.063, LatEvap 0.185, HeatFl 0.173 (0.14-0.58% of peak); no sign/scale/offset error (slopes 1.0000+-2.5e-5). Balance closure max 1.526e-5 for both Rust and Fortran.
 - Replay time error max 2.5e-4 h (resets at print times); the largest Rns/Rn differences ramp over each 24 h interval like it. kod sign disagrees on 6 of 4322 steps (186 switches each). Pass-2 `dtMaxT` step 1 = 0.055615 matches Fortran `dtOpt`. Record-boundary steps show no excess error (descriptive).
 - Deviations: none (added `per_step.csv` output and extra top-mode/record-boundary stats per the coordinator notes).
+
+## 34.6.1
+- Status: done. Code `1f83f7c`.
+- Files: `reference/vapor_fortran/criteria.json` (v10: seven `checks.meteo_energy_*` entries + revision_note v9->v10; serializer round-trips the file exactly, diff is only additions plus the note line); `tests/vapor_met_enbal_parity.rs` (pin + 3 asserting tests: `enbal_met_fields_pass_existing_criteria`, `enbal_energy_terms_match_fortran_per_step`, `enbal_balance_closure_on_every_rust_step`); hash line only in the six other pin files.
+- New CRITERIA_SHA256: 48b2b5fa802d3c507df7a044110fe88571682f8ddbe9c2139925f25bb462b7a9
+- Tests (release, one command over the seven binaries): vapor_fortran_parity 19, vapor_heat_boundary_parity 9 (+1 ignored), vapor_met_enbal_parity 7 (+1 ignored), vapor_met_parity 3, vapor_met_tlevel_parity 4, vapor_nonuniform_parity 5, vapor_nonuniform_timestep_controller 1 (+1 ignored); 0 failed. Python unittest discover: 528 OK. `grep -rn ba0e5d5a crates/` empty; clippy -D warnings and fmt clean.
+- All D-13 bounds pass on first run; no assertion failed.
+- Deviations: none.
