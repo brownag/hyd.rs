@@ -5,6 +5,7 @@
 //! The [`SoluteBackend::FiniteVolumeBackwardEuler`] backend remains explicitly selectable.
 
 pub mod atmospheric;
+pub mod deck;
 pub mod error;
 pub mod forcing;
 pub mod heat;
@@ -18,6 +19,12 @@ mod water_solver;
 mod water_state;
 
 pub use atmospheric::{advance_atmospheric_step, AtmosphericState, UpperBoundaryMode};
+pub use deck::{
+    parse_atmosph_in, parse_case_decks, parse_profile_dat, parse_selector_in, AtmosphDeck,
+    AtmosphParseOptions, AtmosphRow, CaseDeckTexts, DeckError, ParsedCaseDeck, ProfileDeck,
+    ProfileParseOptions, SelectorDeck, SelectorFlow, SelectorHeat, SelectorMaterials,
+    SelectorPhysics, SelectorRoot, SelectorSink, SelectorTime,
+};
 pub use error::{HydraulicError, SoluteConfigError, WaterStepError};
 pub use forcing::{AtmosphericRates, ForcingEvent, ForcingSchedule, ForcingUnits};
 pub use hydraulics::{
