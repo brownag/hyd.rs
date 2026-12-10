@@ -156,6 +156,23 @@ fn rust_runs_every_step_and_lands_on_the_print_times() {
             "no step ends bitwise on print time {tp}"
         );
     }
+    // Every step that does not end on a print time takes the printed RUN_INF `dt` (D-17), so
+    // compensating duration errors cannot hide behind exact print-time endpoints. The accepted
+    // `timestep` is a difference of accumulated times, so it carries a few ulp of `t` (1e-12 h).
+    let steps = load_sidecar()["steps"].as_array().unwrap().clone();
+    assert_eq!(steps.len(), STEP_COUNT);
+    for (i, s) in run.steps.iter().enumerate() {
+        if prints.iter().any(|tp| tp.to_bits() == s.time.to_bits()) {
+            continue;
+        }
+        let printed = steps[i]["dt"].as_f64().unwrap();
+        assert!(
+            (s.timestep - printed).abs() <= 1e-12,
+            "step {}: replayed dt {} != printed dt {printed}",
+            i + 1,
+            s.timestep
+        );
+    }
     let fixture = load_fixture();
     assert_eq!(vec_f64(&fixture["time_points"]), run.time_points);
     assert_eq!(run.head.len(), run.time_points.len());
@@ -239,17 +256,26 @@ fn ulp32(x: f64) -> f64 {
     f64::from(a.next_up()) - f64::from(a)
 }
 
-/// The 12 met fields under the current `criteria.json`, with the rule of `vapor_met_parity.rs`:
-/// `bound = max(absolute + relative*|ref|, fraction*max|ref| over the field/time)` raised by the
-/// float32 temperature-precision term when the field has `ulp_multiple`.
-fn measure_fields(run: &MetRun, fixture: &Value) -> Value {
-    let criteria_path = ref_dir().join("criteria.json");
-    assert_eq!(sha256_hex(&criteria_path), CRITERIA_SHA256, "criteria pin");
-    let crit: Value = serde_json::from_slice(&fs::read(&criteria_path).unwrap()).unwrap();
+/// One evaluated field row: Rust and Fortran values with the error and its bound.
+struct FieldRow {
+    name: &'static str,
+    time: f64,
+    node: usize,
+    rust: f64,
+    reference: f64,
+    err: f64,
+    bound: f64,
+}
+
+/// The 12 met fields at the fixture print times under the `fields` rules of `criteria.json`,
+/// applied as `vapor_met_parity.rs` does: `bound = max(absolute + relative*|ref|,
+/// fraction*max|ref| per field/time)`, raised by `ulp_multiple * ulp32(T) * max(con_vt, 3 nodes)
+/// / dx_min` when present. Shared by the measurement and the asserting test.
+fn evaluate_fields(run: &MetRun, fixture: &Value, crit: &Value) -> Vec<FieldRow> {
     let temperature = matrix(&fixture["temperature_c"]);
     let con_vt = matrix(&fixture["vapor_fields"]["con_vt"]);
     let dx_min = min_adjacent_dx(&run.node_depths);
-    type FieldRows<'a> = (&'a str, &'a Vec<Vec<f64>>, Vec<Vec<f64>>);
+    type FieldRows<'a> = (&'static str, &'a Vec<Vec<f64>>, Vec<Vec<f64>>);
     let mut fields: Vec<FieldRows> = vec![
         ("head", &run.head, matrix(&fixture["head"])),
         (
@@ -270,19 +296,17 @@ fn measure_fields(run: &MetRun, fixture: &Value) -> Value {
             matrix(&fixture["vapor_fields"][name]),
         ));
     }
-    let mut out = serde_json::Map::new();
+    assert_eq!(fields.len(), 12);
+    let mut out = Vec::new();
     for (name, cand, reference) in fields {
         let c = &crit["fields"][name];
-        let absolute = c["absolute"].as_f64().unwrap();
-        let relative = c["relative"].as_f64().unwrap();
+        let absolute = c["absolute"].as_f64().expect("absolute");
+        let relative = c["relative"].as_f64().expect("relative");
         let fraction = c["zero_rule"]["fraction"].as_f64();
         let ulp = c["zero_rule"]["ulp_multiple"].as_f64();
-        // (error, time, depth, ref, bound)
-        let mut max_abs = (-1.0_f64, 0.0, 0.0, 0.0, 0.0);
-        let mut max_rel = (-1.0_f64, 0.0, 0.0, 0.0, 0.0);
-        let mut worst_ratio = (-1.0_f64, 0.0, 0.0, 0.0, 0.0);
-        let (mut rows, mut fails) = (0usize, 0usize);
+        assert_eq!(cand.len(), reference.len(), "{name}: time-row count");
         for (ti, &time) in run.time_points.iter().enumerate() {
+            assert_eq!(cand[ti].len(), reference[ti].len(), "{name}@{time}: shape");
             let floor = fraction.map_or(0.0, |f| {
                 f * reference[ti].iter().fold(0.0_f64, |m, r| m.max(r.abs()))
             });
@@ -297,28 +321,58 @@ fn measure_fields(run: &MetRun, fixture: &Value) -> Value {
                         .fold(0.0_f64, |a, v| a.max(v.abs()));
                     bound = bound.max(m * ulp32(temperature[ti][i]) * cmax / dx_min[i]);
                 }
-                let err = (cv - r).abs();
-                let depth = run.node_depths[i];
-                rows += 1;
-                if !(cv.is_finite() && err <= bound) {
-                    fails += 1;
-                }
-                if err > max_abs.0 {
-                    max_abs = (err, time, depth, r, bound);
-                }
-                if r != 0.0 && err / r.abs() > max_rel.0 {
-                    max_rel = (err / r.abs(), time, depth, r, bound);
-                }
-                let ratio = if bound > 0.0 {
-                    err / bound
-                } else if err == 0.0 {
-                    0.0
-                } else {
-                    f64::INFINITY
-                };
-                if ratio > worst_ratio.0 {
-                    worst_ratio = (ratio, time, depth, r, bound);
-                }
+                out.push(FieldRow {
+                    name,
+                    time,
+                    node: i,
+                    rust: cv,
+                    reference: r,
+                    err: (cv - r).abs(),
+                    bound,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Statistics of [`evaluate_fields`] per field for the measurement report.
+fn measure_fields(run: &MetRun, fixture: &Value) -> Value {
+    let criteria_path = ref_dir().join("criteria.json");
+    assert_eq!(sha256_hex(&criteria_path), CRITERIA_SHA256, "criteria pin");
+    let crit: Value = serde_json::from_slice(&fs::read(&criteria_path).unwrap()).unwrap();
+    let evaluated = evaluate_fields(run, fixture, &crit);
+    let mut out = serde_json::Map::new();
+    let mut names: Vec<&str> = evaluated.iter().map(|r| r.name).collect();
+    names.dedup();
+    for name in names {
+        // (error, time, depth, ref, bound)
+        let mut max_abs = (-1.0_f64, 0.0, 0.0, 0.0, 0.0);
+        let mut max_rel = (-1.0_f64, 0.0, 0.0, 0.0, 0.0);
+        let mut worst_ratio = (-1.0_f64, 0.0, 0.0, 0.0, 0.0);
+        let (mut rows, mut fails) = (0usize, 0usize);
+        for row in evaluated.iter().filter(|r| r.name == name) {
+            let (cv, r, err, bound, time) = (row.rust, row.reference, row.err, row.bound, row.time);
+            let depth = run.node_depths[row.node];
+            rows += 1;
+            if !(cv.is_finite() && err <= bound) {
+                fails += 1;
+            }
+            if err > max_abs.0 {
+                max_abs = (err, time, depth, r, bound);
+            }
+            if r != 0.0 && err / r.abs() > max_rel.0 {
+                max_rel = (err / r.abs(), time, depth, r, bound);
+            }
+            let ratio = if bound > 0.0 {
+                err / bound
+            } else if err == 0.0 {
+                0.0
+            } else {
+                f64::INFINITY
+            };
+            if ratio > worst_ratio.0 {
+                worst_ratio = (ratio, time, depth, r, bound);
             }
         }
         let loc = |t: (f64, f64, f64, f64, f64)| json!({"value": t.0, "time": t.1, "depth": t.2, "reference": t.3, "bound": t.4});
@@ -495,8 +549,16 @@ fn measure_enbal() {
         "rust_flux_mode_steps": flux_mode(&rk), "fortran_flux_mode_steps": flux_mode(&fk),
         "rust_sign_changes_at_step": rust_changes, "fortran_sign_changes_at_step": fort_changes,
         "rust_r_top": dist(&r_top),
-        "rust_steps_r_top_gt_v_top": run.steps.iter().filter(|s| s.r_top > s.v_top).count(),
-        "rust_steps_r_top_gt_v_top_in_head_mode": run.steps.iter().filter(|s| s.kod_top > 0 && s.r_top > s.v_top).count(),
+        // Switching diagnostics: accepted-state `rTop` vs the switching `vTop` (not `UpdateEnergy`).
+        "switching_steps_r_top_gt_v_top": run.steps.iter().filter(|s| s.r_top > s.v_top).count(),
+        "switching_steps_r_top_gt_v_top_in_head_mode": run.steps.iter().filter(|s| s.kod_top > 0 && s.r_top > s.v_top).count(),
+        // Steps where `UpdateEnergy` changed the terms, from the driver's report.
+        "update_energy_corrected_steps": {
+            "pass1": run.steps.iter().filter(|s| s.corrected.unwrap()[0]).count(),
+            "pass2": run.steps.iter().filter(|s| s.corrected.unwrap()[1]).count(),
+            "pass2_in_head_mode": run.steps.iter().filter(|s| s.kod_top > 0 && s.corrected.unwrap()[1]).count(),
+            "pass2_in_flux_mode": run.steps.iter().filter(|s| s.kod_top < 0 && s.corrected.unwrap()[1]).count(),
+        },
     });
 
     // Record-boundary check (descriptive). Steps that start exactly at a record time.
@@ -516,8 +578,9 @@ fn measure_enbal() {
             .iter()
             .flat_map(|&i| (i + 1..(i + 5).min(n)).map(|j| d[j]))
             .collect();
+        // Disjoint baseline: neither a boundary step nor one of the four steps after it.
         let rest: Vec<f64> = (0..n)
-            .filter(|i| !after_idx.contains(i))
+            .filter(|&i| !after_idx.iter().any(|&b| (b..b + 5).contains(&i)))
             .map(|i| d[i].abs())
             .collect();
         let first_abs: Vec<f64> = first.iter().map(|x| x.abs()).collect();
@@ -619,9 +682,8 @@ fn load_energy_bound(name: &str) -> f64 {
     absolute
 }
 
-/// The 12 met fields at the fixture print times under the existing `fields` rules, applied as
-/// `vapor_met_parity.rs` does: `bound = max(absolute + relative*|ref|, fraction*max|ref| per
-/// field/time)`, raised by `ulp_multiple * ulp32(T) * max(con_vt, 3 nodes) / dx_min` when present.
+/// The 12 met fields at the fixture print times under the existing `fields` rules
+/// ([`evaluate_fields`]).
 #[test]
 fn enbal_met_fields_pass_existing_criteria() {
     let (run, _) = met_run();
@@ -629,66 +691,23 @@ fn enbal_met_fields_pass_existing_criteria() {
     let crit = load_criteria();
     assert_eq!(vec_f64(&fixture["time_points"]), run.time_points);
     assert_eq!(vec_f64(&fixture["node_depths"]), run.node_depths);
-    let temperature = matrix(&fixture["temperature_c"]);
-    let con_vt = matrix(&fixture["vapor_fields"]["con_vt"]);
-    let dx_min = min_adjacent_dx(&run.node_depths);
-    type FieldRows<'a> = (&'a str, &'a Vec<Vec<f64>>, Vec<Vec<f64>>);
-    let mut fields: Vec<FieldRows> = vec![
-        ("head", &run.head, matrix(&fixture["head"])),
-        (
-            "liquid_moisture",
-            &run.liquid_moisture,
-            matrix(&fixture["liquid_moisture"]),
-        ),
-        (
-            "temperature_c",
-            &run.temperature_c,
-            matrix(&fixture["temperature_c"]),
-        ),
-    ];
-    for name in VAPOR_FIELDS {
-        fields.push((
-            name,
-            &run.vapor[name],
-            matrix(&fixture["vapor_fields"][name]),
-        ));
-    }
-    assert_eq!(fields.len(), 12);
-    let mut failures = Vec::new();
-    for (name, cand, reference) in fields {
-        let c = &crit["fields"][name];
-        let absolute = c["absolute"].as_f64().expect("absolute");
-        let relative = c["relative"].as_f64().expect("relative");
-        let fraction = c["zero_rule"]["fraction"].as_f64();
-        let ulp = c["zero_rule"]["ulp_multiple"].as_f64();
-        assert_eq!(cand.len(), reference.len(), "{name}: time-row count");
-        for (ti, &time) in run.time_points.iter().enumerate() {
-            assert_eq!(cand[ti].len(), reference[ti].len(), "{name}@{time}: shape");
-            let floor = fraction.map_or(0.0, |f| {
-                f * reference[ti].iter().fold(0.0_f64, |m, r| m.max(r.abs()))
-            });
-            for i in 0..reference[ti].len() {
-                let (cv, r) = (cand[ti][i], reference[ti][i]);
-                let mut bound = (absolute + relative * r.abs()).max(floor);
-                if let Some(m) = ulp {
-                    let lo = i.saturating_sub(1);
-                    let hi = (i + 1).min(con_vt[ti].len() - 1);
-                    let cmax = con_vt[ti][lo..=hi]
-                        .iter()
-                        .fold(0.0_f64, |a, v| a.max(v.abs()));
-                    bound = bound.max(m * ulp32(temperature[ti][i]) * cmax / dx_min[i]);
-                }
-                let err = (cv - r).abs();
-                if !(cv.is_finite() && err <= bound) {
-                    failures.push(format!(
-                        "{name} time {time} node {} depth {}: rust {cv:e} fortran {r:e} |diff| {err:e} > bound {bound:e}",
-                        i + 1,
-                        run.node_depths[i]
-                    ));
-                }
-            }
-        }
-    }
+    let failures: Vec<String> = evaluate_fields(&run, &fixture, &crit)
+        .iter()
+        .filter(|r| !(r.rust.is_finite() && r.err <= r.bound))
+        .map(|r| {
+            format!(
+                "{} time {} node {} depth {}: rust {:e} fortran {:e} |diff| {:e} > bound {:e}",
+                r.name,
+                r.time,
+                r.node + 1,
+                run.node_depths[r.node],
+                r.rust,
+                r.reference,
+                r.err,
+                r.bound
+            )
+        })
+        .collect();
     assert!(
         failures.is_empty(),
         "{} field rows fail:\n{}",
@@ -738,13 +757,24 @@ fn enbal_balance_closure_on_every_rust_step() {
     let bound = load_energy_bound("meteo_energy_balance_closure");
     assert_eq!(run.steps.len(), STEP_COUNT);
     for (i, step) in run.steps.iter().enumerate() {
-        let balance = term_of(step.energy.as_ref().expect("energy row"), "balance");
+        let row = step.energy.as_ref().expect("energy row");
+        let balance = term_of(row, "balance");
         assert!(
             balance.is_finite() && balance.abs() <= bound,
             "meteo_energy_balance_closure: step {} time {}: |Balance_rust| {:e} > bound {bound:e}",
             i + 1,
             step.time,
             balance.abs()
+        );
+        // The exported terms must close on their own as well (signs of `Balance`, `TIME.FOR:1201`).
+        let residual = term_of(row, "rn") - term_of(row, "sens_flux") - term_of(row, "lat_evap")
+            + term_of(row, "heat_fl");
+        assert!(
+            residual.is_finite() && residual.abs() <= bound,
+            "meteo_energy_balance_closure: step {} time {}: |Rn-H-LE+G| of the exported terms {:e} > bound {bound:e}",
+            i + 1,
+            step.time,
+            residual.abs()
         );
     }
 }

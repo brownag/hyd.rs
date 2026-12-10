@@ -142,6 +142,8 @@ pub struct StepTrace {
     pub energy: Option<MeteoOutRow>,
     /// `dtMaxT` of pass one and pass two (energy-balance case only).
     pub dt_max_t: Option<[f32; 2]>,
+    /// Whether `UpdateEnergy` changed the terms in pass one and pass two (energy-balance case only).
+    pub corrected: Option<[bool; 2]>,
 }
 
 /// A change of `KodTop` between consecutive accepted steps.
@@ -658,6 +660,7 @@ pub fn run_met_case(options: RunOptions) -> Result<MetRun, String> {
             v_top_vapor_reported: fluxes.v_top_vapor,
             energy: report.energy_balance.map(|e| e.meteo_out),
             dt_max_t: report.energy_balance.map(|e| e.dt_max_t),
+            corrected: report.energy_balance.map(|e| e.corrected),
         });
 
         if (water.time() - time_points[next_print]).abs() < 1e-9 {

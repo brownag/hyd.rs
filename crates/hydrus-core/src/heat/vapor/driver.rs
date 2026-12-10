@@ -104,6 +104,9 @@ pub struct EnergyBalanceReport {
     /// `dtMaxT` of pass one (`iTemp=0`) and pass two (`iTemp=1`), `TEMPER.FOR:58-70`.
     /// A diagnostic: it is never applied to the step size.
     pub dt_max_t: [f32; 2],
+    /// Whether `UpdateEnergy` changed `Evap`, `SensFlux` or `HeatFl` in pass one and pass two
+    /// (its correction branch, `TIME.FOR:1185-1197`, ran with a nonzero effect).
+    pub corrected: [bool; 2],
 }
 
 /// Result of [`VaporWaterHeatDriver::step_atmospheric`]: the ordinary step report plus the
@@ -584,6 +587,7 @@ impl VaporWaterHeatDriver {
         let mut memory: [Option<(VaporAtmosphericState, Vec<VaporSwitchRecord>, bool)>; 2] =
             [None, None];
         let mut rows: [Option<MeteoOutRow>; 2] = [None, None];
+        let mut corrected = [false; 2];
         let mut theta_top_pass2 = 0.0_f64;
         let mut pass_state = atmo;
         let attempt = self.attempt(
@@ -703,6 +707,8 @@ impl VaporWaterHeatDriver {
                         &mut sens_flux,
                         &mut fl,
                     );
+                    corrected[usize::from(pass - 1)] =
+                        (evap, sens_flux, fl) != (out.evap, out.sens_flux, out.heat_fl);
                     rows[usize::from(pass - 1)] = Some(meteo_out_row(
                         t_new, out.rns, out.rnl, out.rn, sens_flux, out.lat, evap, fl, t_conv,
                         balance,
@@ -729,6 +735,7 @@ impl VaporWaterHeatDriver {
             (Some(_), Some(meteo_out)) => Some(EnergyBalanceReport {
                 meteo_out,
                 dt_max_t: self.dt_max_t_passes(&config, &passes),
+                corrected,
             }),
             _ => None,
         };
