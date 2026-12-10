@@ -22,12 +22,12 @@ Branch: `feat/plan-35` (cut from `main` at `f8f44a7`, D-6). Optional PR checkpoi
 | 1 | 35.1.4 | G35 | done | `f3bf0e2`, `a74a29d` |
 | gate | D-9 | G27 | awaiting-approval | |
 | 2 | 35.2.1 | G27 | blocked (Gate D-9) | |
-| 2 | 35.2.2 | G29 | in_progress | |
-| 2 | 35.2.3 | G35 | in_progress | |
-| 3 | 35.3.1 | G30 | in_progress | |
-| 3 | 35.3.2 | G29 | pending | |
-| 3 | 35.3.3 | G29 | pending | |
-| 4 | 35.4.1 | G30 | pending | |
+| 2 | 35.2.2 | G29 | done | `66f41b1`, `66a6f1b`, `69187ee` |
+| 2 | 35.2.3 | G35 | done | `a2f7aa4`, `fd21b5b`, `87c1ccb` |
+| 3 | 35.3.1 | G30 | done | `f032546`, `6342d5a` |
+| 3 | 35.3.2 | G29 | in_progress | |
+| 3 | 35.3.3 | G29 | in_progress | |
+| 4 | 35.4.1 | G30 | in_progress | |
 | 5 | 35.5.1 | G30 | pending | |
 | checkpoint | PR-A | G27+G30 | optional | |
 | 6 | 35.6.1 | G29 | pending | |
@@ -35,7 +35,7 @@ Branch: `feat/plan-35` (cut from `main` at `f8f44a7`, D-6). Optional PR checkpoi
 | gate | H-1 | G29 | pending | |
 | 8 | 35.8.1 | G29 | pending | |
 | checkpoint | PR-B | G29 | optional | |
-| 9 | 35.9.1 | G35 | pending | |
+| 9 | 35.9.1 | G35 | in_progress | |
 | 9 | 35.9.2 | G35 | pending | |
 | 10 | 35.10.1 | G35 | pending | |
 | 11 | 35.11.1 | G35 | pending | |
