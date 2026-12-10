@@ -174,8 +174,8 @@ impl MetForcing {
         let i_met_hour = 0;
         if config.l_en_bal {
             // `iMetHour` from the first record (`TIME.FOR:500-505`): `(tAtm-tInit) <= 0.9999*TTConv`.
-            // `tInit` is taken as 0 (the model start of the evidence decks); `MetForcing::new`
-            // has no start time. `TTConv = 24.*60.*60.*tConv` is single precision.
+            // `tInit` is taken as 0; `MetForcing::new` has no start time, and the driver rejects
+            // `tInit != 0` (`EnergyBalanceNonzeroStartUnsupported`). `TTConv = 24.*60.*60.*tConv` is single precision.
             let tt_conv_f = 24.0_f32 * 60.0 * 60.0 * t_conv as f32;
             if atmosphere[0].t_atm <= f64::from(0.9999_f32 * tt_conv_f) {
                 return Err(MetForcingError::EnergyBalance(
@@ -245,7 +245,8 @@ impl MetForcing {
     /// `Meteo(3)` runs once per step at the new `t` (`HYDRUS.FOR:672`, `TIME.FOR:420`), so both
     /// passes of a step use the same values. For `t <= tAtm(1)` the source holds `O=N=record 1`;
     /// otherwise the window is the record pair whose later `tAtm` is the first `>= t`
-    /// (a `t` past the last record uses the last record). `TMax`, `TMin`, `Wind`, `RHMean`
+    /// (a `t` past the last record returns the last record's values, not an extrapolation; the
+    /// source would read past its last record there). `TMax`, `TMin`, `Wind`, `RHMean`
     /// interpolate linearly; `Rad`, `SunHours` and the signed `Prec` are the later record's.
     pub fn energy_meteo(&self, t: f64) -> Option<EnergyMeteo> {
         let e = self.energy.as_ref()?;
@@ -253,7 +254,7 @@ impl MetForcing {
         let k = e.t_atm.partition_point(|&x| x < t).min(last);
         let n = &e.meteo[k];
         let wind = |r: &MeteoRecord| r.wind_km_d / 86.4_f32;
-        let (t_max_a, t_min_a, w, rh_mean) = if k == 0 {
+        let (t_max_a, t_min_a, w, rh_mean) = if k == 0 || t > e.t_atm[last] {
             (n.t_max, n.t_min, wind(n), n.rh_mean)
         } else {
             let o = &e.meteo[k - 1];
@@ -585,6 +586,27 @@ mod tests {
         // Past the last record: the last record.
         let end = f.energy_meteo(1.0e9).unwrap();
         assert_eq!(end.rad, m[m.len() - 1].rad);
+    }
+
+    #[test]
+    fn energy_meteo_holds_the_last_record_past_its_endpoint() {
+        let (mut config, mut m, atm) = decks();
+        config.l_en_bal = true;
+        let recs = records(&atm);
+        let last = m.len() - 1;
+        m[last - 1].rh_mean = 30.0;
+        m[last].rh_mean = 0.0;
+        m[last - 1].t_max = m[last].t_max + 5.0;
+        let f = MetForcing::new(&config, &m, &recs, X_CONV, T_CONV).unwrap();
+        let t_end = recs[last].t_atm;
+        let past = f
+            .energy_meteo(t_end + (t_end - recs[last - 1].t_atm))
+            .unwrap();
+        assert_eq!(past.rh_mean, 0.0);
+        assert_eq!(past.t_max_a, m[last].t_max);
+        assert_eq!(past.t_min_a, m[last].t_min);
+        assert_eq!(past.wind, m[last].wind_km_d / 86.4_f32);
+        assert_eq!(f.energy_meteo(t_end).unwrap().rh_mean, 0.0);
     }
 
     #[test]
