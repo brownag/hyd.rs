@@ -33,10 +33,18 @@ use super::{VaporConfig, VaporError, VaporHistoryView, VaporSourceMaterial, Vapo
 use crate::atmospheric::{
     advance_atmospheric_step_vapor, VaporAtmosphericError, VaporAtmosphericState, VaporSwitchRecord,
 };
-use crate::forcing::{ForcingSchedule, VaporAtmosphericCoupling};
+use crate::forcing::{AtmosphericRates, ForcingEvent, ForcingSchedule, VaporAtmosphericCoupling};
 use crate::heat::capacity::TempMaterial;
+use crate::heat::config::HeatConfig;
 use crate::heat::driver::CoupledHeatInput;
-use crate::heat::transport::{solve_vapor_heat_transport, HeatTransportError, HeatTransportInput};
+use crate::heat::transport::{
+    dt_max_t, solve_vapor_energy_balance_heat_transport, solve_vapor_heat_transport,
+    HeatTransportError, HeatTransportInput,
+};
+use crate::meteo::{
+    evapor, meteo_out_row, update_energy, EvaporInput, MetForcing, MeteoConfig, MeteoError,
+    MeteoOutRow, UpdateEnergyInput,
+};
 use crate::water_solver::solve_vapor_water_trial;
 use crate::{
     LowerBoundaryMode, UpperBoundary, WaterState, WaterStepError, WaterStepInput, WaterStepPolicy,
@@ -64,6 +72,41 @@ pub enum VaporDriverError {
         pass: u8,
         source: VaporAtmosphericError,
     },
+    /// The surface energy balance rejected its input in the numbered pass (1 or 2), e.g.
+    /// `EnergyBalanceWaterRetryUnsupported` when a water trial reports `retries > 0`; pass `0`
+    /// is the preflight (`EnergyBalanceNonzeroStartUnsupported`).
+    Meteo { pass: u8, source: MeteoError },
+}
+
+/// Inputs of the surface energy balance (`lEnBal=t`) for
+/// [`VaporWaterHeatDriver::step_atmospheric_energy_balance`].
+///
+/// The driver's [`VaporConfig`] stays built with `l_en_bal=false`; `heat` is the same heat
+/// selection built with `HeatConfig::new_energy_balance` (D-18).
+#[derive(Clone, Copy, Debug)]
+pub struct EnergyBalanceInput<'a> {
+    /// Forcing built from a `Meteo.in` with `lEnBal=t` (see [`MetForcing::energy_meteo`]).
+    pub forcing: &'a MetForcing,
+    /// Site data and radiation parameters of the same deck.
+    pub meteo: &'a MeteoConfig,
+    /// Energy-balance heat configuration (`HeatConfig::new_energy_balance`, vapor enabled).
+    pub heat: HeatConfig,
+    /// Run start time `tInit` (model units). Only `0` is supported
+    /// ([`MeteoError::EnergyBalanceNonzeroStartUnsupported`]).
+    pub t_init: f64,
+}
+
+/// Energy-balance results of one accepted step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EnergyBalanceReport {
+    /// The `METEO.OUT` row of pass two (`TIME.FOR:1203-1211`, `iTemp=1`).
+    pub meteo_out: MeteoOutRow,
+    /// `dtMaxT` of pass one (`iTemp=0`) and pass two (`iTemp=1`), `TEMPER.FOR:58-70`.
+    /// A diagnostic: it is never applied to the step size.
+    pub dt_max_t: [f32; 2],
+    /// Whether `UpdateEnergy` changed `Evap`, `SensFlux` or `HeatFl` in pass one and pass two
+    /// (its correction branch, `TIME.FOR:1185-1197`, ran with a nonzero effect).
+    pub corrected: [bool; 2],
 }
 
 /// Result of [`VaporWaterHeatDriver::step_atmospheric`]: the ordinary step report plus the
@@ -81,6 +124,8 @@ pub struct VaporAtmosphericStepReport {
     pub switches: Vec<(u8, VaporSwitchRecord)>,
     /// Per pass: the kept trial is in flux mode with the top head below `hCritA`.
     pub below_critical_head: [bool; 2],
+    /// Pass-two energy terms and both passes' `dtMaxT`; `None` without `lEnBal`.
+    pub energy_balance: Option<EnergyBalanceReport>,
 }
 
 /// Diagnostics for one final water/velocity/heat pass.
@@ -383,6 +428,125 @@ impl VaporWaterHeatDriver {
         source_materials: &[VaporSourceMaterial<'_>],
         heat_input: CoupledHeatInput,
     ) -> Result<VaporAtmosphericStepReport, VaporDriverError> {
+        self.step_atmospheric_impl(
+            water_state,
+            water_workspace,
+            water_input,
+            policy,
+            schedule,
+            atmo,
+            coupling,
+            top_temperature,
+            source_materials,
+            heat_input,
+            None,
+        )
+    }
+
+    /// [`Self::step_atmospheric`] under the surface energy balance (`lEnBal=t`).
+    ///
+    /// Each pass follows `HYDRUS.FOR:403-499` in source order: `TempS`, `Evapor` (sets `rTop`
+    /// and `HeatFl`), water, `rLamb`/`dz`, `UpdateEnergy` (with the `vTop` `WatFlow` left,
+    /// `watflow_v_top`, ADR 0024), then the heat solve with the corrected `HeatFl`. `dtMaxT` is
+    /// computed per pass and reported only. `schedule` supplies the record times (event
+    /// clipping); its rates are not used, because under `lEnBal` `rTop` comes from `Evapor`.
+    ///
+    /// State each `Evapor`/`UpdateEnergy` call reads, and the Rust value used (`n` is the top
+    /// node):
+    /// - `hNew(N)`, pass one: the step-start predictor, `guess[n-1]` (source: `Update`,
+    ///   `WATFLOW.FOR:1097-1103`); pass two: pass one's solved head,
+    ///   `trial1.candidate.heads[n-1]`.
+    /// - `ThNew(N)` for `Evapor`, pass one: what the previous step's last `WatFlow` left, the
+    ///   accepted `water_state.water_contents()[n-1]`; pass two: pass one's
+    ///   `trial1.candidate.water_contents[n-1]`.
+    /// - `TempN(N)`, pass one: the previous accepted temperature (`Update` sets `TempO=TempN`),
+    ///   `snapshot.temperatures[n-1]`; pass two: pass one's heat result `heat1[n-1]`.
+    ///   `TempO(N)` is `snapshot.temperatures[n-1]` in both passes. Both calls of a pass see
+    ///   the same `TempN` (it changes only on a `WatFlow` retry, which is rejected).
+    /// - `ThNew(N)` for `rLamb` in `UpdateEnergy`: the just-solved pass's
+    ///   `trial.candidate.water_contents[n-1]` (source: the `WatFlow` result after the
+    ///   `WATFLOW.FOR:154` correction; the Rust candidate is the converged solution).
+    /// - `t`: the new time of the step (`t=t+dt` precedes the loop), the same in both passes.
+    ///
+    /// Boundary flux (decision): the water step takes its top flux from the forcing schedule
+    /// rates, whose net flux is `precipitation - evaporation` (inward), and decides `Shift`
+    /// from `rTop = evaporation - precipitation` set at a record boundary. This method builds,
+    /// per pass, a schedule with the same event times and the single pair
+    /// `evaporation = max(rTop, 0)`, `precipitation = max(-rTop, 0)`; one term is exactly zero,
+    /// so the f64 `rTop` is reproduced without rounding. The pass state carries
+    /// `record_cursor = None`, which selects the boundary branch of
+    /// `advance_atmospheric_step_vapor` so `Shift` reads this pass's `rTop` and not the value
+    /// held from the previous pass. That branch only changes `r_top`/`r_top_old` and the `SetBC`
+    /// rain reset, which cannot fire (it reads `-|Prec| <= 0`). One `Evapor` call per pass is
+    /// equivalent to one per ADR 0022 re-solve: the re-solve restarts from the same old state
+    /// with the same start-of-pass `h`, `theta` and `TempS`, so it would return identical values;
+    /// the source calls `Evapor` once per pass. `rTop` and `HeatFl` are f32 from the kernels and
+    /// widened to f64 only where they enter the water and heat solvers (D-4).
+    ///
+    /// A water trial with `retries > 0` is rejected with
+    /// `EnergyBalanceWaterRetryUnsupported`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_atmospheric_energy_balance(
+        &mut self,
+        water_state: &mut WaterState,
+        water_workspace: &mut WaterWorkspace,
+        water_input: WaterStepInput<'_>,
+        policy: WaterStepPolicy,
+        schedule: &ForcingSchedule<'_>,
+        atmo: VaporAtmosphericState,
+        coupling: VaporAtmosphericCoupling,
+        top_temperature: f64,
+        source_materials: &[VaporSourceMaterial<'_>],
+        heat_input: CoupledHeatInput,
+        energy: EnergyBalanceInput<'_>,
+    ) -> Result<VaporAtmosphericStepReport, VaporDriverError> {
+        if !energy.heat.energy_balance()
+            || !energy.heat.vapor_enabled()
+            || energy.forcing.i_met_hour().is_none()
+            || !energy.meteo.l_en_bal
+        {
+            return Err(VaporDriverError::Preflight {
+                reason: "energy balance needs an energy-balance heat config, forcing and deck",
+            });
+        }
+        if energy.t_init != 0.0 {
+            return Err(VaporDriverError::Meteo {
+                pass: 0,
+                source: MeteoError::EnergyBalanceNonzeroStartUnsupported {
+                    t_init: energy.t_init,
+                },
+            });
+        }
+        self.step_atmospheric_impl(
+            water_state,
+            water_workspace,
+            water_input,
+            policy,
+            schedule,
+            atmo,
+            coupling,
+            top_temperature,
+            source_materials,
+            heat_input,
+            Some(energy),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_atmospheric_impl(
+        &mut self,
+        water_state: &mut WaterState,
+        water_workspace: &mut WaterWorkspace,
+        water_input: WaterStepInput<'_>,
+        policy: WaterStepPolicy,
+        schedule: &ForcingSchedule<'_>,
+        atmo: VaporAtmosphericState,
+        coupling: VaporAtmosphericCoupling,
+        top_temperature: f64,
+        source_materials: &[VaporSourceMaterial<'_>],
+        heat_input: CoupledHeatInput,
+        energy: Option<EnergyBalanceInput<'_>>,
+    ) -> Result<VaporAtmosphericStepReport, VaporDriverError> {
         let config = self
             .config
             .with_top_temperature(top_temperature)
@@ -411,8 +575,20 @@ impl VaporWaterHeatDriver {
                 previous,
             )
         };
+        let n = self.x.len();
+        // `t` of the step: the water solver's own clipping (`accepted_time`).
+        let t_new = {
+            let mut target = water_input.target_time;
+            if let Some(event) = schedule.events().get(atmo.event_cursor) {
+                target = target.min(event.time);
+            }
+            (water_state.time() + water_input.timestep).min(target)
+        };
         let mut memory: [Option<(VaporAtmosphericState, Vec<VaporSwitchRecord>, bool)>; 2] =
             [None, None];
+        let mut rows: [Option<MeteoOutRow>; 2] = [None, None];
+        let mut corrected = [false; 2];
+        let mut theta_top_pass2 = 0.0_f64;
         let mut pass_state = atmo;
         let attempt = self.attempt(
             &config,
@@ -421,6 +597,7 @@ impl VaporWaterHeatDriver {
             source_materials,
             heat_input,
             &guess,
+            energy.map(|e| e.heat),
             |pass, context| {
                 if pass == 2 {
                     if let Some((state, _, _)) = &memory[0] {
@@ -430,12 +607,52 @@ impl VaporWaterHeatDriver {
                         };
                     }
                 }
+                let mut pass_schedule = None;
+                let mut evapor_out = None;
+                if let Some(en) = &energy {
+                    // `Evapor` (HYDRUS.FOR:405-413) before the water solve.
+                    let theta = if pass == 1 {
+                        water_state.water_contents()[n - 1]
+                    } else {
+                        theta_top_pass2
+                    };
+                    let temp_s = temp_s(
+                        context.temperature_estimate[n - 1],
+                        context.old.temperatures[n - 1],
+                    );
+                    let out = self
+                        .run_evapor(en, t_new, temp_s, context.initial_heads[n - 1], theta)
+                        .map_err(|source| VaporDriverError::Meteo { pass, source })?;
+                    let r_top = f64::from(out.r_top);
+                    let rates = AtmosphericRates {
+                        evaporation: r_top.max(0.0),
+                        precipitation: (-r_top).max(0.0),
+                    };
+                    let events = schedule
+                        .events()
+                        .iter()
+                        .map(|event| ForcingEvent {
+                            time: event.time,
+                            rates,
+                        })
+                        .collect();
+                    pass_schedule = Some(
+                        ForcingSchedule::new(rates, events, schedule.units()).map_err(|e| {
+                            VaporDriverError::Atmospheric {
+                                pass,
+                                source: e.into(),
+                            }
+                        })?,
+                    );
+                    pass_state.record_cursor = None;
+                    evapor_out = Some(out);
+                }
                 let step = advance_atmospheric_step_vapor(
                     water_state,
                     water_workspace,
                     water_input,
                     local,
-                    schedule,
+                    pass_schedule.as_ref().unwrap_or(schedule),
                     pass_state,
                     coupling,
                     context,
@@ -443,7 +660,62 @@ impl VaporWaterHeatDriver {
                 .map_err(|source| VaporDriverError::Atmospheric { pass, source })?;
                 memory[usize::from(pass - 1)] =
                     Some((step.state, step.switches, step.below_critical_head));
-                Ok(step.trial)
+                let mut heat_fl = None;
+                if let (Some(_), Some(out)) = (&energy, evapor_out) {
+                    if step.trial.retries > 0 {
+                        return Err(VaporDriverError::Meteo {
+                            pass,
+                            source: MeteoError::EnergyBalanceWaterRetryUnsupported {
+                                retries: step.trial.retries as u32,
+                            },
+                        });
+                    }
+                    let th_new = step.trial.candidate.water_contents()[n - 1];
+                    if pass == 1 {
+                        theta_top_pass2 = th_new;
+                    }
+                    // HYDRUS.FOR:457-465: `TempS` again, `rLamb`, `dz`, `UpdateEnergy`.
+                    let temp_s = temp_s(
+                        context.temperature_estimate[n - 1],
+                        context.old.temperatures[n - 1],
+                    );
+                    let material = &self.heat_materials[self.material_indices[n - 1]];
+                    let th = th_new as f32;
+                    let r_lamb = (0.0_f32).max(
+                        material.quartz as f32
+                            + material.other_minerals as f32 * th
+                            + material.clay as f32 * th.sqrt(),
+                    );
+                    let dz = self.x[n - 1] as f32 - self.x[n - 2] as f32;
+                    let (x_conv, t_conv) = (config.x_conv() as f32, config.t_conv() as f32);
+                    let (mut evap, mut sens_flux, mut fl) = (out.evap, out.sens_flux, out.heat_fl);
+                    let balance = update_energy(
+                        &UpdateEnergyInput {
+                            v_top: step.watflow_v_top as f32,
+                            r_top: out.r_top,
+                            temp_s,
+                            rn: out.rn,
+                            lat: out.lat,
+                            x_conv,
+                            t_conv,
+                            const_: out.const_,
+                            r_h: out.r_h,
+                            dz,
+                            r_lamb,
+                        },
+                        &mut evap,
+                        &mut sens_flux,
+                        &mut fl,
+                    );
+                    corrected[usize::from(pass - 1)] =
+                        (evap, sens_flux, fl) != (out.evap, out.sens_flux, out.heat_fl);
+                    rows[usize::from(pass - 1)] = Some(meteo_out_row(
+                        t_new, out.rns, out.rnl, out.rn, sens_flux, out.lat, evap, fl, t_conv,
+                        balance,
+                    ));
+                    heat_fl = Some(f64::from(fl));
+                }
+                Ok((step.trial, heat_fl))
             },
         );
         let passes = match attempt {
@@ -458,6 +730,14 @@ impl VaporWaterHeatDriver {
             return Err(VaporDriverError::Preflight {
                 reason: "atmospheric passes did not both run",
             });
+        };
+        let energy_balance = match (&energy, rows[1]) {
+            (Some(_), Some(meteo_out)) => Some(EnergyBalanceReport {
+                meteo_out,
+                dt_max_t: self.dt_max_t_passes(&config, &passes),
+                corrected,
+            }),
+            _ => None,
         };
         let top_fixed = state2.kod_top > 0;
         let step = self.commit_step(
@@ -477,7 +757,82 @@ impl VaporWaterHeatDriver {
             state: state2,
             switches,
             below_critical_head: [below1, below2],
+            energy_balance,
         })
+    }
+
+    /// `Evapor` for the top node (`HYDRUS.FOR:408-413`) with the deck and forcing of `en`.
+    fn run_evapor(
+        &self,
+        en: &EnergyBalanceInput<'_>,
+        t: f64,
+        temp_s: f32,
+        h_top: f64,
+        theta_top: f64,
+    ) -> Result<crate::meteo::EvaporOutput, MeteoError> {
+        let (Some(meteo), Some(i_met_hour)) = (en.forcing.energy_meteo(t), en.forcing.i_met_hour())
+        else {
+            return Err(MeteoError::InvalidMeteoDeck {
+                path: String::new(),
+                reason: "forcing was not built with lEnBal".to_string(),
+            });
+        };
+        evapor(&EvaporInput {
+            t,
+            temp_s,
+            t_max_a: meteo.t_max_a,
+            t_min_a: meteo.t_min_a,
+            rad: meteo.rad,
+            h_top: h_top as f32,
+            temp_height: en.meteo.temp_height,
+            wind_height: en.meteo.wind_height,
+            wind: meteo.wind,
+            rh_mean: meteo.rh_mean,
+            prec: meteo.prec,
+            t_period: 0.0,
+            latitude: en.meteo.latitude,
+            sun_hours: meteo.sun_hours,
+            theta_t: theta_top as f32,
+            x_conv: self.config.x_conv() as f32,
+            t_conv: self.config.t_conv() as f32,
+            i_radiation: en.meteo.i_radiation,
+            i_sun_sh: en.meteo.i_sun_sh,
+            i_met_hour,
+            l_met_daily: en.meteo.l_met_daily,
+            params: en.meteo.radiation,
+        })
+    }
+
+    /// `dtMaxT` of both passes (`TEMPER.FOR:58-70`, `iTemp` 0 and 1); reported, never applied.
+    /// `Cap(N)` is the default `TempCap` branch (`iCampbell=0`); `Cw` is the first material's.
+    fn dt_max_t_passes(&self, config: &VaporConfig, passes: &Passes) -> [f32; 2] {
+        let n = self.x.len();
+        let old = self.state.snapshot();
+        let material = &self.heat_materials[self.material_indices[n - 1]];
+        let cw = self.heat_materials[0].water_heat_capacity;
+        let one = |i_temp: i32, trial: &VaporWaterTrial, temp_n: f64| {
+            let cap = material.solid_heat_capacity * material.solid_fraction
+                + material.organic_heat_capacity * material.organic_fraction
+                + material.water_heat_capacity * trial.candidate.water_contents()[n - 1];
+            dt_max_t(
+                i_temp,
+                cap,
+                self.x[n - 1],
+                self.x[n - 2],
+                temp_n,
+                old.temperatures[n - 1],
+                trial.liquid_velocities[n - 1],
+                trial.vapor_velocities[n - 1],
+                cw,
+                config.x_conv(),
+                config.t_conv(),
+                trial.timestep,
+            )
+        };
+        [
+            one(0, &passes.trial1, passes.reports[0].temperatures[n - 1]),
+            one(1, &passes.trial2, passes.reports[1].temperatures[n - 1]),
+        ]
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -577,8 +932,10 @@ impl VaporWaterHeatDriver {
                 source_materials,
                 heat_input,
                 &guess,
+                None,
                 |_pass, context| {
                     solve_vapor_water_trial(water_state, workspace, input, local, context)
+                        .map(|trial| (trial, None))
                         .map_err(VaporDriverError::Water)
                 },
             );
@@ -617,10 +974,11 @@ impl VaporWaterHeatDriver {
         source_materials: &[VaporSourceMaterial<'_>],
         heat_input: CoupledHeatInput,
         guess: &[f64],
+        en_heat: Option<HeatConfig>,
         mut water_pass: impl FnMut(
             u8,
             VaporWaterContext<'_>,
-        ) -> Result<VaporWaterTrial, VaporDriverError>,
+        ) -> Result<(VaporWaterTrial, Option<f64>), VaporDriverError>,
     ) -> Result<Passes, VaporDriverError> {
         #[cfg(not(test))]
         let _ = policy; // only the test injection reads it
@@ -630,7 +988,7 @@ impl VaporWaterHeatDriver {
         old.head_predictor = guess;
 
         // Pass one: old temperatures, predictor (or old heads after a restart).
-        let trial1 = water_pass(
+        let (trial1, heat_fl1) = water_pass(
             1,
             VaporWaterContext {
                 config,
@@ -650,6 +1008,7 @@ impl VaporWaterHeatDriver {
             snapshot.temperatures,
             input.sink,
             heat_input,
+            en_heat.zip(heat_fl1),
             &mut heat1,
         )?;
         #[cfg(test)]
@@ -665,7 +1024,7 @@ impl VaporWaterHeatDriver {
                 retries: 0,
             }));
         }
-        let trial2 = water_pass(
+        let (trial2, heat_fl2) = water_pass(
             2,
             VaporWaterContext {
                 config,
@@ -685,7 +1044,15 @@ impl VaporWaterHeatDriver {
         }
         let mut heat2 = vec![0.0; n];
         let heat_report2 = self.heat_pass(
-            config, 2, &snapshot, &trial2, &heat1, input.sink, heat_input, &mut heat2,
+            config,
+            2,
+            &snapshot,
+            &trial2,
+            &heat1,
+            input.sink,
+            heat_input,
+            en_heat.zip(heat_fl2),
+            &mut heat2,
         )?;
         #[cfg(test)]
         self.fire(Inject::AfterHeat2)?;
@@ -730,6 +1097,7 @@ impl VaporWaterHeatDriver {
         estimate: &[f64],
         sink: &[f64],
         heat: CoupledHeatInput,
+        en_bal: Option<(HeatConfig, f64)>,
         out: &mut [f64],
     ) -> Result<(f64, f64), VaporDriverError> {
         let adjust = VaporHeatAdjustmentInput {
@@ -744,31 +1112,38 @@ impl VaporWaterHeatDriver {
             x_conv: heat.x_conv,
             t_conv: heat.t_conv,
         };
-        let report = solve_vapor_heat_transport(
-            *config,
-            HeatTransportInput {
-                x: &self.x,
-                dt: trial.timestep,
-                material_indices: &self.material_indices,
-                materials: &self.heat_materials,
-                temp_old: old.temperatures,
-                water_old: old.liquid_water_contents,
-                water_new: &trial.candidate.water_contents,
-                velocity_old: old.liquid_velocities,
-                velocity_new: &trial.liquid_velocities,
-                sink,
-                top_temperature: heat.top_temperature,
-                bottom_temperature: heat.bottom_temperature,
-                x_conv: heat.x_conv,
-                t_conv: heat.t_conv,
-                minimum_pivot: heat.minimum_pivot,
-            },
-            &adjust,
-            out,
-        )
+        let input = HeatTransportInput {
+            x: &self.x,
+            dt: trial.timestep,
+            material_indices: &self.material_indices,
+            materials: &self.heat_materials,
+            temp_old: old.temperatures,
+            water_old: old.liquid_water_contents,
+            water_new: &trial.candidate.water_contents,
+            velocity_old: old.liquid_velocities,
+            velocity_new: &trial.liquid_velocities,
+            sink,
+            top_temperature: heat.top_temperature,
+            bottom_temperature: heat.bottom_temperature,
+            x_conv: heat.x_conv,
+            t_conv: heat.t_conv,
+            minimum_pivot: heat.minimum_pivot,
+        };
+        let report = match en_bal {
+            Some((heat_config, heat_fl)) => {
+                solve_vapor_energy_balance_heat_transport(heat_config, input, &adjust, heat_fl, out)
+            }
+            None => solve_vapor_heat_transport(*config, input, &adjust, out),
+        }
         .map_err(|source| VaporDriverError::Heat { pass, source })?;
         Ok((report.heat_flux, report.minimum_absolute_pivot))
     }
+}
+
+/// `TempS = EpsiT*TempN(NumNP) + (1.-EpsiT)*TempO(NumNP)`, `EpsiT = 0.5` (`HYDRUS.FOR:406-407`).
+fn temp_s(temp_n: f64, temp_o: f64) -> f32 {
+    let epsi_t = 0.5_f32;
+    epsi_t * temp_n as f32 + (1. - epsi_t) * temp_o as f32
 }
 
 /// End nodes held by Dirichlet heads (`iBot`/`iTop`, `WATFLOW.FOR:1090-1094`).
@@ -1382,5 +1757,278 @@ mod tests {
         );
         assert!(c.with_top_temperature(f64::NAN).is_err());
         assert!(c.with_top_temperature(-273.15).is_err());
+    }
+
+    const METEO_DECK: &str = include_str!(
+        "../../../../../reference/vapor_fortran/cases/vapor_met_bare_soil_on/Meteo.in"
+    );
+    const DAY_UNITS: crate::forcing::ForcingUnits<'static> = crate::forcing::ForcingUnits {
+        time: "day",
+        water_depth_rate: "cm/day",
+    };
+
+    fn energy_heat_input() -> HeatConfigInput {
+        HeatConfigInput {
+            l_vapor: true,
+            l_en_bal: true,
+            i_dual_por: 0,
+            l_w_dep: false,
+            i_model: 0,
+            domain_count: 1,
+            k_top_t: 1,
+            t_period: 0.0,
+            k_bot_t: 1,
+            campbell: false,
+        }
+    }
+
+    /// Energy-balance deck and forcing in the fixture's day units (`tConv = 1/86400`,
+    /// records one day apart, so `iMetHour = 0`).
+    fn energy_forcing() -> (MeteoConfig, MetForcing) {
+        let (mut meteo, _) = crate::meteo::parse_meteo_deck(METEO_DECK, "Meteo.in").unwrap();
+        meteo.l_en_bal = true;
+        let records: Vec<crate::meteo::MeteoRecord> = (1..=3)
+            .map(|k| crate::meteo::MeteoRecord {
+                t_atm_h: k as f32,
+                rad: 20.0 + k as f32,
+                t_max: 30.0 + k as f32,
+                t_min: 15.0,
+                rh_mean: 40.0,
+                wind_km_d: 200.0,
+                sun_hours: 9.0,
+            })
+            .collect();
+        let atmosphere: Vec<crate::AtmosphericRecord> = (1..=3)
+            .map(|k| crate::AtmosphericRecord {
+                t_atm: k as f64,
+                precipitation: 0.0,
+            })
+            .collect();
+        let forcing = MetForcing::new(&meteo, &records, &atmosphere, 100.0, 1.0 / 86400.0).unwrap();
+        (meteo, forcing)
+    }
+
+    #[test]
+    fn energy_balance_step_runs_evapor_water_update_energy_heat_in_source_order() {
+        let (meteo, forcing) = energy_forcing();
+        let heat_config = HeatConfig::new_energy_balance(energy_heat_input()).unwrap();
+        let en = EnergyBalanceInput {
+            forcing: &forcing,
+            meteo: &meteo,
+            heat: heat_config,
+            t_init: 0.0,
+        };
+        let schedule = forcing.schedule(DAY_UNITS).unwrap();
+        let coupling = VaporAtmosphericCoupling::new(100.0).unwrap();
+        with_fixture(|driver, state, workspace, input, policy, source, heat| {
+            let mut input = input;
+            input.upper = UpperBoundary::Atmospheric {
+                critical_head: -105.0,
+            };
+            let mut local = policy;
+            local.minimum_timestep = input.timestep;
+            // Head mode at the start, `vTop` below `rTop`: `Shift` keeps it, so the step ends
+            // with `rTop > vTop` and `UpdateEnergy` corrects `HeatFl`.
+            // Dry top: the flux solve falls below `hCritA`, `Shift` switches to head mode and
+            // `vTop < rTop`, so `UpdateEnergy` corrects `HeatFl`.
+            let atmo = VaporAtmosphericState::new();
+
+            // Manual pass one with the public functions, in source order.
+            let config = driver
+                .config
+                .with_top_temperature(heat.top_temperature)
+                .unwrap();
+            let snap = driver.state.snapshot();
+            let n = 3;
+            let previous = snap.previous_timestep.unwrap_or(1.0);
+            let guess = next_predictor(snap.heads, snap.head_predictor, 0.1, previous);
+            let ts = temp_s(snap.temperatures[n - 1], snap.temperatures[n - 1]);
+            let out = driver
+                .run_evapor(&en, 0.1, ts, guess[n - 1], state.water_contents()[n - 1])
+                .unwrap();
+            let r_top = f64::from(out.r_top);
+            let rates = AtmosphericRates {
+                evaporation: r_top.max(0.0),
+                precipitation: (-r_top).max(0.0),
+            };
+            let events = schedule
+                .events()
+                .iter()
+                .map(|e| ForcingEvent {
+                    time: e.time,
+                    rates,
+                })
+                .collect();
+            let pass_schedule = ForcingSchedule::new(rates, events, DAY_UNITS).unwrap();
+            let mut old = snap;
+            old.head_predictor = &guess;
+            let step = advance_atmospheric_step_vapor(
+                state,
+                workspace,
+                input,
+                local,
+                &pass_schedule,
+                VaporAtmosphericState {
+                    record_cursor: None,
+                    ..atmo
+                },
+                coupling,
+                VaporWaterContext {
+                    config: &config,
+                    old,
+                    temperature_estimate: snap.temperatures,
+                    initial_heads: &guess,
+                    initial_material_heads: &guess,
+                    source_materials: source,
+                },
+            )
+            .unwrap();
+            // The pre-heat state of the water pass depends on `Evapor` (rTop).
+            assert_eq!(step.state.r_top, r_top);
+            let material = &driver.heat_materials[0];
+            let th = step.trial.candidate.water_contents()[n - 1] as f32;
+            let r_lamb = (0.0_f32).max(
+                material.quartz as f32
+                    + material.other_minerals as f32 * th
+                    + material.clay as f32 * th.sqrt(),
+            );
+            let (mut evap, mut sens, mut fl) = (out.evap, out.sens_flux, out.heat_fl);
+            update_energy(
+                &UpdateEnergyInput {
+                    v_top: step.watflow_v_top as f32,
+                    r_top: out.r_top,
+                    temp_s: ts,
+                    rn: out.rn,
+                    lat: out.lat,
+                    x_conv: 100.0,
+                    t_conv: (1.0_f64 / 86400.0) as f32,
+                    const_: out.const_,
+                    r_h: out.r_h,
+                    dz: 50.0,
+                    r_lamb,
+                },
+                &mut evap,
+                &mut sens,
+                &mut fl,
+            );
+            let manual_heat = |heat_fl: f64| {
+                let adjust = VaporHeatAdjustmentInput {
+                    coordinates: &driver.x,
+                    temperature_old: snap.temperatures,
+                    temperature_new_estimate: snap.temperatures,
+                    vapor_velocity_old: snap.vapor_velocities,
+                    vapor_velocity_new: &step.trial.vapor_velocities,
+                    vapor_content_old: snap.vapor_contents,
+                    vapor_content_new: &step.trial.properties.vapor_contents,
+                    timestep: step.trial.timestep,
+                    x_conv: heat.x_conv,
+                    t_conv: heat.t_conv,
+                };
+                let mut out = vec![0.0; n];
+                solve_vapor_energy_balance_heat_transport(
+                    heat_config,
+                    HeatTransportInput {
+                        x: &driver.x,
+                        dt: step.trial.timestep,
+                        material_indices: &driver.material_indices,
+                        materials: &driver.heat_materials,
+                        temp_old: snap.temperatures,
+                        water_old: snap.liquid_water_contents,
+                        water_new: step.trial.candidate.water_contents(),
+                        velocity_old: snap.liquid_velocities,
+                        velocity_new: &step.trial.liquid_velocities,
+                        sink: input.sink,
+                        top_temperature: heat.top_temperature,
+                        bottom_temperature: heat.bottom_temperature,
+                        x_conv: heat.x_conv,
+                        t_conv: heat.t_conv,
+                        minimum_pivot: heat.minimum_pivot,
+                    },
+                    &adjust,
+                    heat_fl,
+                    &mut out,
+                )
+                .unwrap();
+                out
+            };
+            let corrected = manual_heat(f64::from(fl));
+            let uncorrected = manual_heat(f64::from(out.heat_fl));
+            let heads_manual = step.trial.candidate.heads().to_vec();
+
+            // A nonzero run start is rejected before any trial.
+            let rejected = driver.step_atmospheric_energy_balance(
+                state,
+                workspace,
+                input,
+                policy,
+                &schedule,
+                atmo,
+                coupling,
+                heat.top_temperature,
+                source,
+                heat,
+                EnergyBalanceInput { t_init: 1.0, ..en },
+            );
+            assert!(matches!(
+                rejected,
+                Err(VaporDriverError::Meteo {
+                    pass: 0,
+                    source: MeteoError::EnergyBalanceNonzeroStartUnsupported { t_init }
+                }) if t_init == 1.0
+            ));
+            assert_eq!(state.accounting().accepted_steps, 0);
+
+            let report = driver
+                .step_atmospheric_energy_balance(
+                    state,
+                    workspace,
+                    input,
+                    policy,
+                    &schedule,
+                    atmo,
+                    coupling,
+                    heat.top_temperature,
+                    source,
+                    heat,
+                    en,
+                )
+                .unwrap();
+            let pass1 = &report.step.passes[0];
+            assert_eq!(pass1.heads, heads_manual);
+            assert_eq!(pass1.temperatures, corrected);
+            assert_ne!(fl, out.heat_fl, "UpdateEnergy must change HeatFl here");
+            assert_ne!(pass1.temperatures, uncorrected);
+            let eb = report.energy_balance.expect("energy-balance report");
+            assert!(eb.meteo_out.heat_fl.is_finite() && eb.meteo_out.balance.is_finite());
+            assert_eq!(eb.meteo_out.t, 0.1);
+            assert!(eb.dt_max_t.iter().all(|d| *d > 0.0));
+            assert_eq!(state.accounting().accepted_steps, 1);
+        });
+    }
+
+    #[test]
+    fn non_energy_balance_step_reports_no_energy_terms() {
+        let (schedule, coupling) = atmospheric_fixture_parts();
+        with_fixture(|driver, state, workspace, input, policy, source, heat| {
+            let mut input = input;
+            input.upper = UpperBoundary::Atmospheric {
+                critical_head: -1.0e5,
+            };
+            let report = driver
+                .step_atmospheric(
+                    state,
+                    workspace,
+                    input,
+                    policy,
+                    &schedule,
+                    VaporAtmosphericState::new(),
+                    coupling,
+                    heat.top_temperature,
+                    source,
+                    heat,
+                )
+                .unwrap();
+            assert_eq!(report.energy_balance, None);
+        });
     }
 }

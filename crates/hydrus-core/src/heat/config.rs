@@ -126,16 +126,52 @@ pub struct HeatConfig {
     top: TopBoundaryKind,
     bottom: BottomBoundaryKind,
     campbell: bool,
+    en_bal: bool,
 }
 
 impl HeatConfig {
     /// Accepts only the M6 heat-only selection in `## Supported`.
+    ///
+    /// `lEnBal = true` is rejected here; use [`HeatConfig::new_energy_balance`].
     pub fn new(input: HeatConfigInput) -> Result<Self, HeatConfigError> {
         if input.l_en_bal {
             return Err(HeatConfigError::EnergyBalanceNotSupported {
                 value: input.l_en_bal,
             });
         }
+        Self::build(input, false)
+    }
+
+    /// Energy-balance selection (`lEnBal = true`, met-forced top flux).
+    ///
+    /// The source forces `kTopT = -1` whatever the deck says (`HYDRUS.FOR:268`),
+    /// so the effective top boundary is always [`TopBoundaryKind::Flux`] and the
+    /// deck `k_top_t` is ignored. Every other validation of [`HeatConfig::new`]
+    /// applies, including the `tPeriod > 0` rejection
+    /// ([`HeatConfigError::SinusoidalTopNotSupported`]). `l_en_bal` and `l_vapor` must be true:
+    /// the energy-balance path is supported with vapor only
+    /// ([`HeatConfigError::VaporNotSupported`] for `l_vapor = false`).
+    pub fn new_energy_balance(input: HeatConfigInput) -> Result<Self, HeatConfigError> {
+        if !input.l_en_bal {
+            return Err(HeatConfigError::EnergyBalanceNotSupported {
+                value: input.l_en_bal,
+            });
+        }
+        if !input.l_vapor {
+            return Err(HeatConfigError::VaporNotSupported {
+                value: input.l_vapor,
+            });
+        }
+        Self::build(
+            HeatConfigInput {
+                k_top_t: -1,
+                ..input
+            },
+            true,
+        )
+    }
+
+    fn build(input: HeatConfigInput, en_bal: bool) -> Result<Self, HeatConfigError> {
         if input.i_dual_por != 0 {
             return Err(HeatConfigError::DualPorosityNotSupported {
                 value: input.i_dual_por,
@@ -196,6 +232,7 @@ impl HeatConfig {
             top,
             bottom,
             campbell: input.campbell,
+            en_bal,
         })
     }
 
@@ -210,6 +247,11 @@ impl HeatConfig {
 
     pub fn bottom_boundary(self) -> BottomBoundaryKind {
         self.bottom
+    }
+
+    /// True for a configuration built by [`HeatConfig::new_energy_balance`].
+    pub fn energy_balance(self) -> bool {
+        self.en_bal
     }
 
     /// True when the Campbell conductivity branch (`iCampbell = 1`) is selected.

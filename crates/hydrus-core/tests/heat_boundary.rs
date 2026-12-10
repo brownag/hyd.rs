@@ -1,6 +1,7 @@
 use hydrus_core::heat::boundary::{
     set_up_heat_boundary, BoundaryCoefficients, HeatBoundaryError, HeatBoundaryInput, HeatLevel,
 };
+use hydrus_core::heat::transport::dt_max_t;
 
 // Fixture: N = 3 nodes, x = [0, 1, 2], so every spacing dx = 1.
 // cap = cond = 1 everywhere, cw = 1, sink = 0, v = 0, dt = 1.
@@ -36,6 +37,7 @@ fn input(m: &Mesh) -> HeatBoundaryInput<'_> {
         t_bottom: 5.0,
         t_period: 0.0,
         heat_flux: 2.0,
+        l_en_bal: false,
         dt: 1.0,
         cw: 1.0,
         x: &m.x,
@@ -356,4 +358,80 @@ fn non_positive_boundary_spacing_is_rejected() {
         err,
         HeatBoundaryError::NonPositiveSpacing { location: "top" }
     );
+}
+
+#[test]
+fn top_flux_level_first_en_bal_subtracts_heat_flux_once() {
+    // F(N) = 10.0 as above. lEnBal: only F(N) -= HeatFl (TEMPER.FOR:170).
+    // HeatFl = 2 -> 8.0 (same as without lEnBal); HeatFl = -3 -> 13.0 (not 16.0).
+    let m = mesh();
+    for (heat_flux, expected) in [(2.0, 8.0), (-3.0, 13.0)] {
+        let rows = set_up_heat_boundary(
+            HeatLevel::First,
+            HeatBoundaryInput {
+                k_top_t: -1,
+                heat_flux,
+                l_en_bal: true,
+                ..input(&m)
+            },
+        )
+        .unwrap();
+        assert_coeffs(rows.top, None, None, None, Some(expected));
+    }
+}
+
+#[test]
+fn dt_max_t_hand_values() {
+    // Cap(N)=2, dx=3-1=2, Cw=4, vNew=0.5, xConv=tConv=1 (Cv=1.8e6), dt=1.
+    // iTemp=0, TempN=10, vVNew=0:
+    //   |2*2/(10*(4*0.5))| = 0.2; TempO=5 -> dTemp=5, 2/5*1 = 0.4; min = 0.2.
+    let capacity_bound = dt_max_t(0, 2.0, 3.0, 1.0, 10.0, 5.0, 0.5, 0.0, 4.0, 1.0, 1.0, 1.0);
+    assert_eq!(capacity_bound, 0.2_f32);
+    // Same, dt=0.1: dTemp limit 2/5*0.1 = 0.04 binds.
+    let dtemp_bound = dt_max_t(0, 2.0, 3.0, 1.0, 10.0, 5.0, 0.5, 0.0, 4.0, 1.0, 1.0, 0.1);
+    assert_eq!(dtemp_bound, 2.0_f32 / 5.0_f32 * 0.1_f32);
+    // Vapor term: vVNew=0.25 -> denominator 10*(2 + 1.8e6*0.25); 4/4500020.
+    let vapor = dt_max_t(0, 2.0, 3.0, 1.0, 10.0, 9.0, 0.5, 0.25, 4.0, 1.0, 1.0, 1.0);
+    assert!((vapor - 4.0 / 4_500_020.0).abs() < 1e-12);
+    // iTemp=1: only the dTemp limit applies to the 1e30 start; dTemp=5 -> 0.4.
+    let i_temp_one = dt_max_t(1, 2.0, 3.0, 1.0, 10.0, 5.0, 0.5, 0.0, 4.0, 1.0, 1.0, 1.0);
+    assert_eq!(i_temp_one, 2.0_f32 / 5.0_f32 * 1.0_f32);
+    // dTemp = 0 is floored at 0.1: 2/0.1*1 = 20 (f32 arithmetic).
+    let floored = dt_max_t(1, 2.0, 3.0, 1.0, 10.0, 10.0, 0.5, 0.0, 4.0, 1.0, 1.0, 1.0);
+    assert_eq!(floored, 2.0_f32 / 0.1_f32 * 1.0_f32);
+}
+
+#[test]
+fn energy_balance_config_forces_flux_top() {
+    use hydrus_core::heat::config::{HeatConfig, HeatConfigInput, TopBoundaryKind};
+    // HYDRUS.FOR:268: kTopT = -1 whatever the deck says (deck code 1 here).
+    let input = HeatConfigInput {
+        l_vapor: true,
+        l_en_bal: true,
+        i_dual_por: 0,
+        l_w_dep: false,
+        i_model: 0,
+        domain_count: 1,
+        k_top_t: 1,
+        t_period: 0.0,
+        k_bot_t: 1,
+        campbell: false,
+    };
+    assert!(HeatConfig::new(input).is_err());
+    let config = HeatConfig::new_energy_balance(input).unwrap();
+    assert!(config.energy_balance());
+    assert_eq!(config.top_boundary(), TopBoundaryKind::Flux);
+    assert!(HeatConfig::new_energy_balance(HeatConfigInput {
+        t_period: 1.0,
+        ..input
+    })
+    .is_err());
+    // The energy-balance path is supported with vapor only.
+    assert!(matches!(
+        HeatConfig::new_energy_balance(HeatConfigInput {
+            l_vapor: false,
+            ..input
+        }),
+        Err(hydrus_core::heat::config::HeatConfigError::VaporNotSupported { value: false })
+    ));
 }

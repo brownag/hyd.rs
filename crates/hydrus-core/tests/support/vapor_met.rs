@@ -8,14 +8,20 @@
 //! k/10 time grid, samples print times and builds the `StepTrace` records from the step report.
 #![allow(dead_code)]
 
-use std::{collections::BTreeMap, fs, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
 
 use hydrus_core::atmospheric::{VaporAtmosphericState, VaporSwitchRecord};
 use hydrus_core::forcing::VaporAtmosphericCoupling;
 use hydrus_core::heat::capacity::TempMaterial;
-use hydrus_core::heat::config::HeatConfigInput;
+use hydrus_core::heat::config::{HeatConfig, HeatConfigInput};
 use hydrus_core::heat::driver::CoupledHeatInput;
-use hydrus_core::heat::vapor::driver::VaporWaterHeatDriver;
+use hydrus_core::heat::vapor::driver::{EnergyBalanceInput, VaporWaterHeatDriver};
 use hydrus_core::heat::vapor::kernels;
 use hydrus_core::heat::vapor::output::{
     observe_step, observe_vapor, t_level_fluxes_for_step, VaporObservationInput,
@@ -29,6 +35,7 @@ use hydrus_core::hydraulics::{
     Mesh1D, UnitSymbol, VanGenuchtenModel, VanGenuchtenParameters,
 };
 use hydrus_core::meteo::parse_meteo_deck;
+use hydrus_core::MeteoOutRow;
 use hydrus_core::{
     AtmosphericRates, AtmosphericRecord, ForcingUnits, HydraulicError, LowerBoundaryMode,
     MetForcing, UpperBoundary, WaterState, WaterStepInput, WaterStepPolicy, WaterWorkspace,
@@ -38,6 +45,7 @@ pub const X_CONV: f64 = 100.0;
 pub const T_CONV: f64 = 1.0 / 3600.0;
 pub const MINIMUM_PIVOT: f64 = 1e-12;
 pub const CASE: &str = "vapor_met_bare_soil_on";
+pub const ENBAL_CASE: &str = "vapor_met_enbal_bare_soil_on";
 pub const VAPOR_FIELDS: [&str; 9] = [
     "con",
     "con_lt",
@@ -59,7 +67,34 @@ pub fn repo_root() -> PathBuf {
 }
 
 pub fn case_dir() -> PathBuf {
-    repo_root().join("reference/vapor_fortran/cases").join(CASE)
+    case_dir_for(CASE)
+}
+
+pub fn case_dir_for(case: &str) -> PathBuf {
+    repo_root().join("reference/vapor_fortran/cases").join(case)
+}
+
+/// Decompresses and parses a gzip JSON file (python3, as the other sidecar readers do).
+pub fn read_gz_json(path: &Path) -> serde_json::Value {
+    let bytes = fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    let script =
+        "import gzip,sys; sys.stdout.buffer.write(gzip.decompress(sys.stdin.buffer.read()))";
+    let mut child = Command::new("python3")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("python3 is required to decompress the pinned gzip fixture");
+    child.stdin.take().unwrap().write_all(&bytes).unwrap();
+    let out = child.wait_with_output().expect("wait for gzip");
+    assert!(out.status.success(), "gzip decompression failed");
+    serde_json::from_slice(&out.stdout).expect("parse sidecar json")
+}
+
+pub fn enbal_sidecar_path() -> PathBuf {
+    repo_root().join(format!(
+        "reference/vapor_fortran/fixtures/{ENBAL_CASE}_meteo.json.gz"
+    ))
 }
 
 /// Run controls for diagnosis; `Default` is the full pinned run.
@@ -69,6 +104,9 @@ pub struct RunOptions {
     pub max_steps: Option<usize>,
     /// Probe: start with a linear profile to this top-node head, in head mode (`KodTop = 4`, `hTop` = value).
     pub top_head_override: Option<f64>,
+    /// Case id; `None` runs `vapor_met_bare_soil_on`. `Some(ENBAL_CASE)` replays the
+    /// energy-balance case on the sidecar step schedule (D-17).
+    pub case: Option<&'static str>,
 }
 
 /// One accepted step. `time` is the accepted time at the end of the step.
@@ -100,6 +138,12 @@ pub struct StepTrace {
     pub v_bot_reported: f64,
     pub v_top_liquid_reported: f64,
     pub v_top_vapor_reported: f64,
+    /// Pass-two `METEO.OUT` row (energy-balance case only).
+    pub energy: Option<MeteoOutRow>,
+    /// `dtMaxT` of pass one and pass two (energy-balance case only).
+    pub dt_max_t: Option<[f32; 2]>,
+    /// Whether `UpdateEnergy` changed the terms in pass one and pass two (energy-balance case only).
+    pub corrected: Option<[bool; 2]>,
 }
 
 /// A change of `KodTop` between consecutive accepted steps.
@@ -232,7 +276,21 @@ fn vapor_rows(
 
 /// Runs the committed deck. Errors are strings (deck, forcing or solver failures).
 pub fn run_met_case(options: RunOptions) -> Result<MetRun, String> {
-    let dir = case_dir();
+    let case = options.case.unwrap_or(CASE);
+    let enbal = case == ENBAL_CASE;
+    assert!(enbal || case == CASE, "unknown met case {case}");
+    let dir = case_dir_for(case);
+    // D-17 replay: Fortran's printed `(time, dt)` per step.
+    let replay: Vec<(f64, f64)> = if enbal {
+        read_gz_json(&enbal_sidecar_path())["steps"]
+            .as_array()
+            .ok_or("sidecar steps")?
+            .iter()
+            .map(|r| (r["time"].as_f64().unwrap(), r["dt"].as_f64().unwrap()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let rd = |name: &str| fs::read_to_string(dir.join(name)).map_err(|e| format!("{name}: {e}"));
     let selector = rd("SELECTOR.IN")?;
     let profile_text = rd("PROFILE.DAT")?;
@@ -378,6 +436,18 @@ pub fn run_met_case(options: RunOptions) -> Result<MetRun, String> {
         k_bot_t: 1,
         campbell: false,
     };
+    // The driver's `VaporConfig` keeps `l_en_bal=false`; the energy heat config is separate.
+    let energy_heat = if enbal {
+        Some(
+            HeatConfig::new_energy_balance(HeatConfigInput {
+                l_en_bal: true,
+                ..heat_input
+            })
+            .map_err(err("energy heat config"))?,
+        )
+    } else {
+        None
+    };
     let t_bot = bc[3];
     // `SetMeteo` receives `tTop` in its `TAver` slot (`HYDRUS.FOR:592-612` -> `TIME.FOR:519`), so
     // with lMeteo the Dirichlet top temperature is the record's `(TMax+TMin)/2`, held over the
@@ -492,8 +562,20 @@ pub fn run_met_case(options: RunOptions) -> Result<MetRun, String> {
             break;
         }
         k += 1;
-        let t_new = k as f64 / steps_per_unit;
-        let step_dt = t_new - water.time();
+        let (t_new, step_dt) = if enbal {
+            let (printed_time, printed_dt) = *replay
+                .get(k - 1)
+                .ok_or_else(|| format!("step {k}: beyond the sidecar schedule"))?;
+            let t_print = time_points[next_print];
+            if (printed_time - t_print).abs() < 1e-6 {
+                (t_print, t_print - water.time())
+            } else {
+                (water.time() + printed_dt, printed_dt)
+            }
+        } else {
+            let t_new = k as f64 / steps_per_unit;
+            (t_new, t_new - water.time())
+        };
         let input = WaterStepInput {
             mesh: &mesh,
             materials: &models,
@@ -508,8 +590,15 @@ pub fn run_met_case(options: RunOptions) -> Result<MetRun, String> {
             },
         };
         let t_top = top_temperatures[atmo.event_cursor];
-        let report = driver
-            .step_atmospheric(
+        let coupled = CoupledHeatInput {
+            top_temperature: t_top,
+            bottom_temperature: t_bot,
+            x_conv: X_CONV,
+            t_conv: T_CONV,
+            minimum_pivot: MINIMUM_PIVOT,
+        };
+        let report = if let Some(heat) = energy_heat {
+            driver.step_atmospheric_energy_balance(
                 &mut water,
                 &mut workspace,
                 input,
@@ -519,15 +608,29 @@ pub fn run_met_case(options: RunOptions) -> Result<MetRun, String> {
                 coupling,
                 t_top,
                 &source,
-                CoupledHeatInput {
-                    top_temperature: t_top,
-                    bottom_temperature: t_bot,
-                    x_conv: X_CONV,
-                    t_conv: T_CONV,
-                    minimum_pivot: MINIMUM_PIVOT,
+                coupled,
+                EnergyBalanceInput {
+                    forcing: &forcing,
+                    meteo: &meteo_config,
+                    heat,
+                    t_init: 0.0,
                 },
             )
-            .map_err(|e| format!("step {k}: {e:?}"))?;
+        } else {
+            driver.step_atmospheric(
+                &mut water,
+                &mut workspace,
+                input,
+                policy,
+                &schedule,
+                atmo,
+                coupling,
+                t_top,
+                &source,
+                coupled,
+            )
+        }
+        .map_err(|e| format!("step {k} (t={t_new}): {e:?}"))?;
         let step = &report.step;
         atmo = report.state;
         let fluxes = t_level_fluxes_for_step(driver.state(), step, &x, &sink, cos_alpha)
@@ -555,6 +658,9 @@ pub fn run_met_case(options: RunOptions) -> Result<MetRun, String> {
             v_bot_reported: fluxes.v_bot,
             v_top_liquid_reported: fluxes.v_top_liquid,
             v_top_vapor_reported: fluxes.v_top_vapor,
+            energy: report.energy_balance.map(|e| e.meteo_out),
+            dt_max_t: report.energy_balance.map(|e| e.dt_max_t),
+            corrected: report.energy_balance.map(|e| e.corrected),
         });
 
         if (water.time() - time_points[next_print]).abs() < 1e-9 {

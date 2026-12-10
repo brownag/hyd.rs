@@ -37,7 +37,7 @@ Accepting G19 does not complete G22.
 | Vapor output fields and solver/output distinction | Planned | Explicit mapping, units, print floors and nonuniform-mesh tests | Accepted (first increment): `vapor_output`, trajectory fields; vapor content is not an output field |
 | Other hydraulic models, hysteresis, dual porosity | Separate physics prerequisites | Later vapor interactions remain visible; no promise of valid unsupported combinations | Separate physics prerequisites; deferred to G22 |
 | Temperature-dependent liquid water (`lWDep`) | G23, rejected | Separate contract and decision; not conflated with vapor thermal-gradient coupling | Rejected; deferred to G23 |
-| Surface energy balance (`lEnBal`) | G20, rejected | Separate meteorological path and acceptance gate | Rejected; deferred to G20 |
+| Surface energy balance (`lEnBal`) | G20, supported | Separate meteorological path and acceptance gate | **Supported for the contracted selection (2026-12-08, G20).** Bare soil, `lMetDaily=f`, `iRadiation=1`, `iSunSh=0`, vapor on, fixed-head lower boundary. Contract [M6_ENERGY_BALANCE_CONTRACT.md](M6_ENERGY_BALANCE_CONTRACT.md); acceptance [M6_ENERGY_BALANCE_ACCEPTANCE.md](M6_ENERGY_BALANCE_ACCEPTANCE.md) |
 
 ## G22 completion rule
 

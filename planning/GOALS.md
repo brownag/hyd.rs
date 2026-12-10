@@ -15,14 +15,6 @@ Previous dependency graph (2026-11-24): `G32 -> [G20, G30]` (soft; clean base on
 
 ## Circled Goal (Active)
 
-- **[G20]** Energy balance (`lEnBal`, `UpdateEnergy`, surface energy terms `Evap`, `Rn`, `Rns`, `Rnl`) is added to the coupled capability with its own contract, fixtures and acceptance gate. The `vTop` source that `UpdateEnergy` reads is decided in an ADR.
-  - Why now: it is the last open Fortran-parity physics item in the M6 heat/vapor/energy chain, so it retires the largest remaining source risk. Its hard dependencies (G25, G26) are complete.
-  - Status: radiation (`Rn`, `Rns`, `Rnl`) ported in Plan 31 (31.2.2, `b7acedf`) per D-4. Note ([ADR 0023](../docs/decisions/0023-report-end-boundary-fluxes-in-the-tlinf-output-form.md)): `HYDRUS.FOR:462` runs `UpdateEnergy` before `TLInf` at `:530`, so G20 must choose between `trial_v_top` and the `TLInf` `v_top`.
-  - Exit criteria: new energy-balance parity and balance tests pass against a pinned Fortran fixture under a user-approved criteria version; existing water, heat, vapor and met results stay unchanged.
-  - Scope: `heat/` (`balance.rs`, `vapor/driver.rs`), `meteo/` (`evaporation.rs`, `radiation.rs`), `reference/vapor_fortran/`, `docs/decisions/`.
-  - Critical path: source audit (`TIME.FOR:1166-1195`, `HYDRUS.FOR:462` and `:530`) -> `vTop` source ADR -> contract -> fixture producer -> port -> measurement -> user bounds gate -> criteria and asserting tests.
-  - First action: a read-only audit of the `UpdateEnergy`/`lEnBal` call path that lists which terms are already ported and which are missing.
-
 - **[G22.2-C7]** (parallel, no code) Cleanup. The `planning/STATE_29.md` rows for 29.3.3 and 29.4.x are corrected from pending. Stale worktrees (`git worktree list`, 94 lines on 2026-12-07) and unmerged task branches (62 not merged into `main` on 2026-12-07) are resolved after each is checked for unmerged work. The failed-trial output in `.development/29.4.1/runs/B` (1.5 GB) and `.development/29.3.3/quarantine/` (16 KB) is removed. Includes G34.
   - Why now: touches no code and reduces noise for every later orchestration.
   - Gate: a read-only report comes first. Any `rm`, `git worktree remove` or branch deletion needs explicit user approval.
@@ -71,6 +63,9 @@ Previous dependency graph (2026-11-24): `G32 -> [G20, G30]` (soft; clean base on
   - Trigger (ADR 0022): a request for adaptive dt on the met path, or a met case that fails parity.
 
 ## Completed
+
+- **[G20]** Surface energy balance (`lEnBal`) is supported on the met path for the contracted selection: bare soil, `lMetDaily=f`, `iRadiation=1`, `iSunSh=0`, vapor on, fixed-head lower boundary.
+  - Result (2026-12-08): **complete** (orchestration 34). Acceptance [M6_ENERGY_BALANCE_ACCEPTANCE.md](master/M6_ENERGY_BALANCE_ACCEPTANCE.md); contract [M6_ENERGY_BALANCE_CONTRACT.md](master/M6_ENERGY_BALANCE_CONTRACT.md). Plan [EXECUTION_PLAN_34.md](EXECUTION_PLAN_34.md), board [STATE_34.md](STATE_34.md).
 
 - **[G33]** `README.md` is a short capability overview for users, with campaign detail moved to the linked evidence documents.
   - Result (2026-12-08): **complete**. `62c11a6` (user-approved draft).

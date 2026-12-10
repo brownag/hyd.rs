@@ -24,7 +24,7 @@ pub struct MeteoConfig {
     pub i_radiation: i32,
     /// `lHargr`: Hargreaves flag.
     pub l_hargr: bool,
-    /// `lEnBal` (always false once accepted).
+    /// `lEnBal`: surface energy balance (accepted with `lMetDaily=f`, `iRadiation=1`, `iSunSh=0`).
     pub l_en_bal: bool,
     /// `lMetDaily` (always false once accepted).
     pub l_met_daily: bool,
@@ -172,18 +172,23 @@ impl MeteoConfig {
         let i_radiation = parse_i32(t[1], "iRadiation", path)?;
         let l_hargr = parse_bool(t[2], "lHargr", path)?;
         RadiationMode::try_from(i_radiation)?;
-        if i_radiation != 1 {
-            return Err(MeteoError::UnsupportedMeteoSelection {
-                field: "iRadiation",
-                value: i_radiation,
-            });
-        }
 
         let t = c.data("lEnBal lMetDaily", 2)?;
         let l_en_bal = parse_bool(t[0], "lEnBal", path)?;
         let l_met_daily = parse_bool(t[1], "lMetDaily", path)?;
         if l_en_bal {
-            return Err(MeteoError::SurfaceEnergyBalanceUnsupported);
+            // Energy-balance selection: typed rejections of the contract, in this order.
+            if l_met_daily {
+                return Err(MeteoError::EnergyBalanceDailyMeteoUnsupported);
+            }
+            if i_radiation != 1 {
+                return Err(MeteoError::EnergyBalanceRadiationUnsupported { i_radiation });
+            }
+        } else if i_radiation != 1 {
+            return Err(MeteoError::UnsupportedMeteoSelection {
+                field: "iRadiation",
+                value: i_radiation,
+            });
         }
         if l_met_daily {
             return Err(MeteoError::UnsupportedMeteoSelection {
@@ -223,6 +228,9 @@ impl MeteoConfig {
             if count > MAX_GROWTH_ROWS {
                 return Err(MeteoError::GrowthTableOverflow { count });
             }
+        }
+        if l_en_bal && i_sun_sh != 0 {
+            return Err(MeteoError::EnergyBalanceSunshineUnsupported { i_sun_sh });
         }
         for (field, value) in [
             ("iCrop", i_crop),
@@ -322,11 +330,34 @@ mod tests {
     }
 
     #[test]
-    fn rejects_energy_balance() {
-        let d = with("f f\nLatitude", "t f\nLatitude");
+    fn energy_balance_accept_reject_matrix() {
+        let on = with("f f\nLatitude", "t f\nLatitude");
+        let (c, _) = MeteoConfig::parse(&on, P).unwrap();
+        assert!(c.l_en_bal && !c.l_met_daily);
+        let daily = with("f f\nLatitude", "t t\nLatitude");
         assert_eq!(
-            MeteoConfig::parse(&d, P).unwrap_err(),
-            MeteoError::SurfaceEnergyBalanceUnsupported
+            MeteoConfig::parse(&daily, P).unwrap_err(),
+            MeteoError::EnergyBalanceDailyMeteoUnsupported
+        );
+        let rad = on.replacen("10 1 f", "10 2 f", 1);
+        assert_eq!(
+            MeteoConfig::parse(&rad, P).unwrap_err(),
+            MeteoError::EnergyBalanceRadiationUnsupported { i_radiation: 2 }
+        );
+        let sun = on.replacen("0 0 0\n", "0 3 0\n", 1);
+        assert_ne!(sun, on, "iCrop iSunSh iRelHum row pattern");
+        assert_eq!(
+            MeteoConfig::parse(&sun, P).unwrap_err(),
+            MeteoError::EnergyBalanceSunshineUnsupported { i_sun_sh: 3 }
+        );
+        // Without lEnBal the Gate A errors are unchanged.
+        let plain = with("10 1 f", "10 2 f");
+        assert_eq!(
+            MeteoConfig::parse(&plain, P).unwrap_err(),
+            MeteoError::UnsupportedMeteoSelection {
+                field: "iRadiation",
+                value: 2
+            }
         );
     }
 

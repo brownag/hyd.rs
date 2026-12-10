@@ -64,6 +64,10 @@ pub struct HeatTransportReport {
 pub enum HeatTransportError {
     /// The heat-only entry cannot silently omit selected vapor terms.
     VaporNotSupported,
+    /// An energy-balance configuration reached an entry point without the met-forced flux.
+    EnergyBalanceNotSupported,
+    /// The energy-balance entry needs a configuration from `HeatConfig::new_energy_balance`.
+    EnergyBalanceRequired,
     TooFewNodes {
         count: usize,
     },
@@ -89,6 +93,14 @@ impl fmt::Display for HeatTransportError {
             Self::VaporNotSupported => {
                 write!(formatter, "heat-only transport rejects vapor selection")
             }
+            Self::EnergyBalanceNotSupported => write!(
+                formatter,
+                "energy-balance configuration needs the energy-balance entry"
+            ),
+            Self::EnergyBalanceRequired => write!(
+                formatter,
+                "energy-balance entry needs an energy-balance configuration"
+            ),
             Self::TooFewNodes { count } => {
                 write!(
                     formatter,
@@ -130,6 +142,7 @@ struct Setup {
     top_code: i32,
     bottom_code: i32,
     heat_flux: f64,
+    l_en_bal: bool,
     cw: f64,
     campbell: bool,
 }
@@ -142,10 +155,13 @@ pub fn solve_heat_transport(
     input: HeatTransportInput<'_>,
     temp_new: &mut [f64],
 ) -> Result<HeatTransportReport, HeatTransportError> {
+    if config.energy_balance() {
+        return Err(HeatTransportError::EnergyBalanceNotSupported);
+    }
     if config.vapor_enabled() {
         return Err(HeatTransportError::VaporNotSupported);
     }
-    solve_heat_transport_inner(config, input, None, temp_new)
+    solve_heat_transport_inner(config, input, None, None, temp_new)
 }
 
 /// Runs a vapor-enabled heat step using the selected fixed-temperature boundaries.
@@ -159,6 +175,9 @@ pub fn solve_vapor_heat_transport(
     vapor: &VaporHeatAdjustmentInput<'_>,
     temp_new: &mut [f64],
 ) -> Result<HeatTransportReport, HeatTransportError> {
+    if config.heat().energy_balance() {
+        return Err(HeatTransportError::EnergyBalanceNotSupported);
+    }
     if !config.heat().vapor_enabled()
         || config.top_temperature() != input.top_temperature
         || config.bottom_temperature() != input.bottom_temperature
@@ -172,13 +191,81 @@ pub fn solve_vapor_heat_transport(
     {
         return Err(HeatTransportError::VaporInputMismatch);
     }
-    solve_heat_transport_inner(config.heat(), input, Some(vapor), temp_new)
+    solve_heat_transport_inner(config.heat(), input, Some(vapor), None, temp_new)
+}
+
+/// Runs a vapor-enabled energy-balance heat step (`lEnBal = true`, `lVapor = true`).
+///
+/// `config` must come from `HeatConfig::new_energy_balance` with `l_vapor`
+/// set. `heat_flux` is the met-supplied `HeatFl`; it replaces the whole
+/// `TEMPER.FOR:25-32` block, so no `Cv`/`xLat` terms are added here (they sit
+/// inside `.not.lEnBal`). The top boundary is the forced flux (`kTopT = -1`)
+/// and `SetUpHeat` subtracts `HeatFl` once (`TEMPER.FOR:166-171`). The vapor
+/// row adjustments are unchanged (`TEMPER.FOR` has no other `lEnBal` term).
+pub fn solve_vapor_energy_balance_heat_transport(
+    config: HeatConfig,
+    input: HeatTransportInput<'_>,
+    vapor: &VaporHeatAdjustmentInput<'_>,
+    heat_flux: f64,
+    temp_new: &mut [f64],
+) -> Result<HeatTransportReport, HeatTransportError> {
+    if !config.energy_balance() {
+        return Err(HeatTransportError::EnergyBalanceRequired);
+    }
+    if !config.vapor_enabled()
+        || vapor.coordinates != input.x
+        || vapor.temperature_old != input.temp_old
+        || vapor.timestep != input.dt
+        || vapor.x_conv != input.x_conv
+        || vapor.t_conv != input.t_conv
+    {
+        return Err(HeatTransportError::VaporInputMismatch);
+    }
+    solve_heat_transport_inner(config, input, Some(vapor), Some(heat_flux), temp_new)
+}
+
+/// `dtMaxT` diagnostic of `TEMPER.FOR:58-70` (single precision, never applied).
+///
+/// Arguments are the `lEnBal = true` branch inputs at the top node `N`:
+/// `cap_n = Cap(N)`, `x_n`/`x_nm1 = x(N)`/`x(N-1)`, `temp_n = TempN(N)`,
+/// `temp_old_n = TempO(N)`, `v_new_n = vNew(N)`, `v_vnew_n = vVNew(N)`, `cw = Cw`.
+/// `i_temp == 0` selects the capacity-based limit; any other value leaves the
+/// `1.e+30` start so only the `dTempMax = 2` limit applies. Inputs are cast to
+/// `f32` and the arithmetic follows source order.
+#[allow(clippy::too_many_arguments)]
+pub fn dt_max_t(
+    i_temp: i32,
+    cap_n: f64,
+    x_n: f64,
+    x_nm1: f64,
+    temp_n: f64,
+    temp_old_n: f64,
+    v_new_n: f64,
+    v_vnew_n: f64,
+    cw: f64,
+    x_conv: f64,
+    t_conv: f64,
+    dt: f64,
+) -> f32 {
+    let (cap_n, x_n, x_nm1) = (cap_n as f32, x_n as f32, x_nm1 as f32);
+    let (temp_n, temp_old_n) = (temp_n as f32, temp_old_n as f32);
+    let (v_new_n, v_vnew_n, cw) = (v_new_n as f32, v_vnew_n as f32, cw as f32);
+    let (x_conv, t_conv, dt) = (x_conv as f32, t_conv as f32, dt as f32);
+    let mut dt_max = 1.0e30_f32;
+    if i_temp == 0 {
+        let cv = 1.8e6_f32 / x_conv / t_conv / t_conv;
+        dt_max = (cap_n * (x_n - x_nm1) / (temp_n.max(0.1) * (cw * v_new_n + cv * v_vnew_n))).abs();
+    }
+    let d_temp_max = 2.0_f32;
+    let d_temp = (temp_n - temp_old_n).abs();
+    dt_max.min(d_temp_max / d_temp.max(0.1) * dt)
 }
 
 fn solve_heat_transport_inner(
     config: HeatConfig,
     input: HeatTransportInput<'_>,
     vapor: Option<&VaporHeatAdjustmentInput<'_>>,
+    en_bal_flux: Option<f64>,
     temp_new: &mut [f64],
 ) -> Result<HeatTransportReport, HeatTransportError> {
     let n = input.x.len();
@@ -221,9 +308,10 @@ fn solve_heat_transport_inner(
     // TEMPER.FOR:25-32, computed only for a flux top (lEnBal is false in M6).
     // The vapor parts are added in source order, HeatFl + Cv-term + xLat-term,
     // and only when the vapor path supplies the adjustment input.
-    let heat_flux = match config.top_boundary() {
-        TopBoundaryKind::Dirichlet => 0.0,
-        TopBoundaryKind::Flux => {
+    let heat_flux = match (en_bal_flux, config.top_boundary()) {
+        (Some(injected), _) => injected,
+        (None, TopBoundaryKind::Dirichlet) => 0.0,
+        (None, TopBoundaryKind::Flux) => {
             let mut flux = cw
                 * input.top_temperature
                 * (input.velocity_new[n - 1] + input.velocity_old[n - 1])
@@ -241,6 +329,7 @@ fn solve_heat_transport_inner(
         top_code,
         bottom_code,
         heat_flux,
+        l_en_bal: config.energy_balance(),
         cw,
         campbell: config.campbell(),
     };
@@ -370,6 +459,7 @@ fn boundary_rows(
             t_bottom: input.bottom_temperature,
             t_period: 0.0,
             heat_flux: setup.heat_flux,
+            l_en_bal: setup.l_en_bal,
             dt: input.dt,
             cw: setup.cw,
             x: input.x,

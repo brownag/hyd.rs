@@ -166,6 +166,34 @@ reproduces on purpose, so its output matches the reference program.
   - **Verdict:** untested
   - **Evidence:** untested
 
+### SD-007 — `Evapor` passes model-unit time into the day number
+
+- **Source:** `TIME.FOR:981` (`Evapor`): `DayNo=mod(sngl(t),365.)`, and `:1006`
+  (also `:989`): `HourNo=24.*mod(DayNo,1.)`. `t` is the model time in model time units
+  (`double precision`, hours for `TUnit="hours"`). `SetMeteo` converts first:
+  `DayNo=sngl(tAtm)/TTConv` (`TIME.FOR:498`, `TTConv=24*60*60*tConv`, `:481`), then
+  `DayNo=mod(DayNo,365.)` (`:535`) and `HourNo=24.*mod(DayNo,1.)` (`:557`).
+  `SetDayMet` also treats its `tAtm` as a day number (`:1432` "Current DOY", `:1468`).
+- **Expected:** `DayNo` in days, as at every other site: `DayNo=mod(sngl(t)/TTConv,365.)`
+  (hence `HourNo` in hours of the day). The other `DayNo`/`HourNo` sites (`:498`, `:535`,
+  `:557`, `:1468`, `:1485`) were checked; `Evapor` is the only one that skips the conversion.
+- **Effect:** with `tConv=1/3600`, `DayNo` is the model time in hours (up to 240 in the
+  met energy-balance case), so `RadGlobal` (`:681`, `:685`) gets a wrong day number and
+  `HourNo=24*mod(DayNo,1)` is 24 times the fractional hour, so the hourly radiation
+  distribution (`:1007`) is wrong. It reaches the `iRadiation.ne.2` radiation block under
+  `lEnBal` (`HYDRUS.FOR:408`). With `tConv=1/86400` (days) the two agree.
+- **Port:** `meteo/energy.rs` (the `Evapor` port; added by the G20 port), the conversion
+  omitted as written.
+- **Pinning test:** `meteo::energy::tests::source_defect_sd007_evapor_day_number_uses_model_time`
+  (added by the G20 port, task 34.3.1). It asserts that, for `t` in hours, `DayNo` equals
+  `mod(sngl(t),365.)` and not `mod(t/24,365.)`.
+- **Status:** found by source reading; the Rust port reproduces it; not reported upstream.
+- **Modern HYDRUS:**
+  - **Version:** untested
+  - **Date:** untested
+  - **Verdict:** untested
+  - **Evidence:** untested
+
 ## Probe procedure
 
 To determine whether a source defect persists or has been resolved in modern or closed-source HYDRUS builds:

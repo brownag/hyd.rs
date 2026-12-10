@@ -40,6 +40,8 @@ pub struct HeatBoundaryInput<'a> {
     pub t_period: f64,
     /// `HeatFl`: top heat flux, computed by the caller (`TEMPER.FOR:25-27`).
     pub heat_flux: f64,
+    /// Effective `lEnBal`: the flux top subtracts `HeatFl` once (`TEMPER.FOR:166-171`).
+    pub l_en_bal: bool,
     /// Time step `dt`.
     pub dt: f64,
     /// `Cw`: volumetric heat capacity of water.
@@ -119,6 +121,7 @@ pub fn set_up_heat_boundary(
         t_bottom,
         t_period,
         heat_flux,
+        l_en_bal,
         dt,
         cw,
         x,
@@ -265,9 +268,11 @@ pub fn set_up_heat_boundary(
                     * (dx / 2. / dt * cap[last] - (cond[prev] + cond[last]) / 4. / dx
                         + cw * (2. * v_old[last] + v_old[prev]) / 12.
                         - dx / 24. * cw * (sink[prev] + 3. * sink[last]));
-            // lEnBal is false in the Supported set, so both subtractions apply.
+            // TEMPER.FOR:166-171: without lEnBal both subtractions apply.
             f -= heat_flux;
-            f -= heat_flux.min(0.0);
+            if !l_en_bal {
+                f -= heat_flux.min(0.0);
+            }
             top.f = Some(f);
         }
     }
