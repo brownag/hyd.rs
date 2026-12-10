@@ -1,5 +1,5 @@
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::cell::Cell;
 
 use hydrus_core::hydraulics::{
     BoundaryRow, Evaluation, FaceAveraging, HydraulicDerivatives, Mesh1D,
@@ -40,15 +40,21 @@ impl HydraulicModel for AllocationModel {
 }
 
 struct CountingAllocator;
-static COUNTING: AtomicBool = AtomicBool::new(false);
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+thread_local! {
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
 
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if COUNTING.load(Ordering::Relaxed) {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
+        let _ = COUNTING.try_with(|counting| {
+            if counting.get() {
+                let _ = ALLOCATIONS.try_with(|allocations| {
+                    allocations.set(allocations.get() + 1);
+                });
+            }
+        });
         unsafe { System.alloc(layout) }
     }
 
@@ -59,6 +65,24 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+struct CountingGuard;
+
+impl Drop for CountingGuard {
+    fn drop(&mut self) {
+        COUNTING.with(|counting| counting.set(false));
+    }
+}
+
+fn count_allocations<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    ALLOCATIONS.with(|allocations| allocations.set(0));
+    COUNTING.with(|counting| counting.set(true));
+    let guard = CountingGuard;
+    let output = f();
+    drop(guard);
+    let count = ALLOCATIONS.with(Cell::get);
+    (output, count)
+}
 
 fn input<'a>(
     mesh: &'a Mesh1D,
@@ -98,7 +122,6 @@ fn input<'a>(
 
 #[test]
 fn fixed_size_steps_allocate_nothing_after_setup() {
-    let _guard = TEST_LOCK.lock().unwrap();
     let mesh = mesh();
     let model = AllocationModel {
         conductivity: 1.0,
@@ -126,13 +149,11 @@ fn fixed_size_steps_allocate_nothing_after_setup() {
         ..policy(1, 0.1)
     };
     advance_water_step(&mut state, &mut workspace, stationary, strict).unwrap();
-    ALLOCATIONS.store(0, Ordering::Relaxed);
-    COUNTING.store(true, Ordering::Relaxed);
-    let report = advance_water_step(&mut state, &mut workspace, stationary, strict);
-    COUNTING.store(false, Ordering::Relaxed);
+    let (report, allocations) =
+        count_allocations(|| advance_water_step(&mut state, &mut workspace, stationary, strict));
     let report = report.unwrap();
     assert_eq!(report.retries, 0);
-    assert_eq!(ALLOCATIONS.load(Ordering::Relaxed), 0);
+    assert_eq!(allocations, 0);
 
     let lower_model = AllocationModel {
         conductivity: 1.0,
@@ -163,24 +184,21 @@ fn fixed_size_steps_allocate_nothing_after_setup() {
     )
     .unwrap();
 
-    ALLOCATIONS.store(0, Ordering::Relaxed);
-    COUNTING.store(true, Ordering::Relaxed);
-    let retry_report = advance_water_step(
-        &mut retry_state,
-        &mut retry_workspace,
-        retry_request,
-        retry_policy,
-    );
-    COUNTING.store(false, Ordering::Relaxed);
+    let (retry_report, retry_allocations) = count_allocations(|| {
+        advance_water_step(
+            &mut retry_state,
+            &mut retry_workspace,
+            retry_request,
+            retry_policy,
+        )
+    });
     let retry_report = retry_report.unwrap();
-    let retry_allocations = ALLOCATIONS.load(Ordering::Relaxed);
     assert!(retry_report.retries > 0);
     assert_eq!(retry_allocations, 0);
 }
 
 #[test]
 fn solute_steps_allocate_nothing_after_setup_for_all_backends() {
-    let _guard = TEST_LOCK.lock().unwrap();
     let mesh = Mesh1D::new(vec![0.0, 1.0, 2.0], vec![0, 0, 0], None, 1, 0, 0.0).unwrap();
     let water_contents = [0.35, 0.35, 0.35];
     let face_fluxes = [0.1, 0.1, 0.1, 0.1];
@@ -244,18 +262,16 @@ fn solute_steps_allocate_nothing_after_setup_for_all_backends() {
         // Fresh state with time=0.0 to match transport_input (accepted_time=1.0, dt=1.0)
         let mut state =
             SoluteState::new(&plain_cfg, &mesh, 0.0, vec![1.0; 3], vec![0.0; 3]).unwrap();
-        ALLOCATIONS.store(0, Ordering::Relaxed);
-        COUNTING.store(true, Ordering::Relaxed);
-        let res = advance_solute_step(
-            &mut state,
-            &mut workspace,
-            &mesh,
-            &plain_cfg,
-            transport_input,
-        );
-        COUNTING.store(false, Ordering::Relaxed);
+        let (res, step_allocations) = count_allocations(|| {
+            advance_solute_step(
+                &mut state,
+                &mut workspace,
+                &mesh,
+                &plain_cfg,
+                transport_input,
+            )
+        });
         res.unwrap();
-        let step_allocations = ALLOCATIONS.load(Ordering::Relaxed);
         assert_eq!(
             step_allocations, 0,
             "advance_solute_step allocated on {backend:?}"
@@ -304,22 +320,48 @@ fn solute_steps_allocate_nothing_after_setup_for_all_backends() {
 
         let mut proc_state =
             SoluteState::new(&proc_cfg, &mesh, 0.0, vec![1.0; 3], vec![0.0; 3]).unwrap();
-        ALLOCATIONS.store(0, Ordering::Relaxed);
-        COUNTING.store(true, Ordering::Relaxed);
-        let res_proc = advance_solute_step_with_processes(
-            &mut proc_state,
-            &mut proc_workspace,
-            &mesh,
-            &proc_cfg,
-            transport_input,
-            Some(process_input),
-        );
-        COUNTING.store(false, Ordering::Relaxed);
+        let (res_proc, proc_allocations) = count_allocations(|| {
+            advance_solute_step_with_processes(
+                &mut proc_state,
+                &mut proc_workspace,
+                &mesh,
+                &proc_cfg,
+                transport_input,
+                Some(process_input),
+            )
+        });
         res_proc.unwrap();
-        let proc_allocations = ALLOCATIONS.load(Ordering::Relaxed);
         assert_eq!(
             proc_allocations, 0,
             "advance_solute_step_with_processes allocated on {backend:?}"
         );
     }
+}
+
+#[test]
+fn counting_allocator_ignores_other_threads() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let barrier = Arc::new(Barrier::new(2));
+    let worker_stop = Arc::clone(&stop);
+    let worker_barrier = Arc::clone(&barrier);
+
+    let handle = std::thread::spawn(move || {
+        worker_barrier.wait();
+        while !worker_stop.load(Ordering::Relaxed) {
+            let v = vec![0u8; 64];
+            std::hint::black_box(&v);
+        }
+    });
+
+    barrier.wait();
+    let (_, observed) = count_allocations(|| {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    });
+    stop.store(true, Ordering::Relaxed);
+    handle.join().unwrap();
+
+    assert_eq!(observed, 0);
 }
