@@ -73,7 +73,8 @@ pub enum VaporDriverError {
         source: VaporAtmosphericError,
     },
     /// The surface energy balance rejected its input in the numbered pass (1 or 2), e.g.
-    /// `EnergyBalanceWaterRetryUnsupported` when a water trial reports `retries > 0`.
+    /// `EnergyBalanceWaterRetryUnsupported` when a water trial reports `retries > 0`; pass `0`
+    /// is the preflight (`EnergyBalanceNonzeroStartUnsupported`).
     Meteo { pass: u8, source: MeteoError },
 }
 
@@ -90,6 +91,9 @@ pub struct EnergyBalanceInput<'a> {
     pub meteo: &'a MeteoConfig,
     /// Energy-balance heat configuration (`HeatConfig::new_energy_balance`, vapor enabled).
     pub heat: HeatConfig,
+    /// Run start time `tInit` (model units). Only `0` is supported
+    /// ([`MeteoError::EnergyBalanceNonzeroStartUnsupported`]).
+    pub t_init: f64,
 }
 
 /// Energy-balance results of one accepted step.
@@ -500,6 +504,14 @@ impl VaporWaterHeatDriver {
         {
             return Err(VaporDriverError::Preflight {
                 reason: "energy balance needs an energy-balance heat config, forcing and deck",
+            });
+        }
+        if energy.t_init != 0.0 {
+            return Err(VaporDriverError::Meteo {
+                pass: 0,
+                source: MeteoError::EnergyBalanceNonzeroStartUnsupported {
+                    t_init: energy.t_init,
+                },
             });
         }
         self.step_atmospheric_impl(
@@ -1797,6 +1809,7 @@ mod tests {
             forcing: &forcing,
             meteo: &meteo,
             heat: heat_config,
+            t_init: 0.0,
         };
         let schedule = forcing.schedule(DAY_UNITS).unwrap();
         let coupling = VaporAtmosphericCoupling::new(100.0).unwrap();
@@ -1934,6 +1947,29 @@ mod tests {
             let corrected = manual_heat(f64::from(fl));
             let uncorrected = manual_heat(f64::from(out.heat_fl));
             let heads_manual = step.trial.candidate.heads().to_vec();
+
+            // A nonzero run start is rejected before any trial.
+            let rejected = driver.step_atmospheric_energy_balance(
+                state,
+                workspace,
+                input,
+                policy,
+                &schedule,
+                atmo,
+                coupling,
+                heat.top_temperature,
+                source,
+                heat,
+                EnergyBalanceInput { t_init: 1.0, ..en },
+            );
+            assert!(matches!(
+                rejected,
+                Err(VaporDriverError::Meteo {
+                    pass: 0,
+                    source: MeteoError::EnergyBalanceNonzeroStartUnsupported { t_init }
+                }) if t_init == 1.0
+            ));
+            assert_eq!(state.accounting().accepted_steps, 0);
 
             let report = driver
                 .step_atmospheric_energy_balance(

@@ -611,6 +611,7 @@ pub fn run_met_case(options: RunOptions) -> Result<MetRun, String> {
                     forcing: &forcing,
                     meteo: &meteo_config,
                     heat,
+                    t_init: 0.0,
                 },
             )
         } else {
