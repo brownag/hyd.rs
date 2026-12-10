@@ -147,11 +147,19 @@ impl HeatConfig {
     /// The source forces `kTopT = -1` whatever the deck says (`HYDRUS.FOR:268`),
     /// so the effective top boundary is always [`TopBoundaryKind::Flux`] and the
     /// deck `k_top_t` is ignored. Every other validation of [`HeatConfig::new`]
-    /// applies, including the `tPeriod > 0` rejection. `l_en_bal` must be true.
+    /// applies, including the `tPeriod > 0` rejection
+    /// ([`HeatConfigError::SinusoidalTopNotSupported`]). `l_en_bal` and `l_vapor` must be true:
+    /// the energy-balance path is supported with vapor only
+    /// ([`HeatConfigError::VaporNotSupported`] for `l_vapor = false`).
     pub fn new_energy_balance(input: HeatConfigInput) -> Result<Self, HeatConfigError> {
         if !input.l_en_bal {
             return Err(HeatConfigError::EnergyBalanceNotSupported {
                 value: input.l_en_bal,
+            });
+        }
+        if !input.l_vapor {
+            return Err(HeatConfigError::VaporNotSupported {
+                value: input.l_vapor,
             });
         }
         Self::build(

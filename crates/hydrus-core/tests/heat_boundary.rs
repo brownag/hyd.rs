@@ -426,4 +426,12 @@ fn energy_balance_config_forces_flux_top() {
         ..input
     })
     .is_err());
+    // The energy-balance path is supported with vapor only.
+    assert!(matches!(
+        HeatConfig::new_energy_balance(HeatConfigInput {
+            l_vapor: false,
+            ..input
+        }),
+        Err(hydrus_core::heat::config::HeatConfigError::VaporNotSupported { value: false })
+    ));
 }
