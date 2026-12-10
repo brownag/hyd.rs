@@ -70,6 +70,12 @@ pub enum MeteoError {
     EnergyBalanceSinusoidalAirTemperatureUnsupported { t_period: f32 },
     /// A `WatFlow` retry (`dt/3`) under the energy balance is not supported.
     EnergyBalanceWaterRetryUnsupported { retries: u32 },
+    /// A run start `tInit != 0` under the energy balance is not supported: the `iMetHour`
+    /// classification and the `MeteoInt(3)` window are ported for `tInit = 0` only.
+    EnergyBalanceNonzeroStartUnsupported { t_init: f64 },
+    /// `AeroRes` returned a non-finite or nonpositive resistance (e.g. measurement heights at
+    /// the 0.1 cm roughness length in the neutral branch); the source would divide by it.
+    EnergyBalanceAerodynamicResistanceInvalid { r_h: f32 },
     /// Unsupported radiation mode.
     UnsupportedRadiationMode { mode: i32 },
     /// Unsupported sunshine mode.
@@ -140,6 +146,12 @@ impl fmt::Display for MeteoError {
             }
             Self::EnergyBalanceWaterRetryUnsupported { retries } => {
                 write!(f, "energy balance does not support water step retries, got {retries}")
+            }
+            Self::EnergyBalanceNonzeroStartUnsupported { t_init } => {
+                write!(f, "energy balance supports tInit=0 only, got {t_init}")
+            }
+            Self::EnergyBalanceAerodynamicResistanceInvalid { r_h } => {
+                write!(f, "energy balance aerodynamic resistance must be finite and positive, got {r_h}")
             }
             Self::UnsupportedRadiationMode { mode } => {
                 write!(f, "unsupported radiation mode: {mode}")

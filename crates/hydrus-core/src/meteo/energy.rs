@@ -314,6 +314,9 @@ pub fn evapor(input: &EvaporInput) -> Result<EvaporOutput, MeteoError> {
 
     // Aerodynamic resistances to heat transfer.
     let r_h = r_v;
+    if !(r_h.is_finite() && r_h > 0.) {
+        return Err(MeteoError::EnergyBalanceAerodynamicResistanceInvalid { r_h });
+    }
     let sens_flux = ca * (temp_s - temp_a) / r_h;
 
     let h = input.h_top / x_conv;
@@ -598,6 +601,19 @@ mod tests {
         close(o.const_, 3.199_557e14, 1e-4);
         close(o.r_top, 0.052_918_095, 1e-4);
         close(o.heat_fl, 1.094_980_5e13, 1e-4);
+    }
+
+    #[test]
+    fn evapor_rejects_zero_aerodynamic_resistance() {
+        // Neutral branch (TempS = TempA = 13) with both heights at the 0.1 cm roughness length:
+        // both log factors are ln(1) = 0, so AeroRes returns 0 and SensFlux would divide by it.
+        let mut i = input(2400.5, 13.0, -100.0, 0.2);
+        i.temp_height = 0.1;
+        i.wind_height = 0.1;
+        assert_eq!(
+            evapor(&i),
+            Err(MeteoError::EnergyBalanceAerodynamicResistanceInvalid { r_h: 0.0 })
+        );
     }
 
     #[test]
