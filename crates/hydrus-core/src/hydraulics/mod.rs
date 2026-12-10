@@ -1,5 +1,6 @@
 mod boundary;
 mod geometry;
+mod hysteresis;
 mod linear;
 mod stencil;
 mod table;
@@ -11,6 +12,12 @@ pub use geometry::{
     adjacent_distance, arithmetic_face_conductivity, boundary_half_cell_width,
     geometric_face_conductivity, gravity_metric, layer_metrics, nodal_control_volume_width,
     Boundary, LayerMetric,
+};
+pub use hysteresis::{
+    commit_lenhard_node, evaluate_kool_parker_node, evaluate_lenhard_node, hyster_ini_node,
+    source_h_sat, update_kool_parker_node, update_kool_parker_reversals, HysteresisMode,
+    HysteresisState, HystereticVanGenuchtenModel, HystereticVanGenuchtenParameters, InitialBranch,
+    KoolParkerState, LenhardNodeOutcome, LenhardNodeState, LenhardState,
 };
 pub use linear::{solve_tridiagonal_in_place, PivotDiagnostics, TridiagonalError};
 pub(crate) use stencil::ResetRowInput;
@@ -48,6 +55,9 @@ pub trait HydraulicModel: Send + Sync {
     }
     fn evaluate(&self, head: f64) -> Result<Evaluation, HydraulicError>;
     fn derivatives(&self, head: f64) -> Result<HydraulicDerivatives, HydraulicError>;
+    fn hysteresis_parameters(&self) -> Option<&HystereticVanGenuchtenParameters> {
+        None
+    }
 }
 
 /// Validated analytic `iModel=0` van Genuchten contract.
