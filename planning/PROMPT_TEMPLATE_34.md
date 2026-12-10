@@ -31,7 +31,7 @@ that reviews your plan before you may write code.
 - NEVER edit a test file not named in your task's "Must edit". In 34.6.1 the six `CRITERIA_SHA256` pin files may change only in the constant line.
 - NEVER widen, tune or invent a tolerance or bound. Bounds come only from Gate G-1 (D-5).
 - Keep the source order and f32 precision of `Evapor`, `AeroRes`, `RadLongNet1` and `UpdateEnergy` (D-4, ADR 0010). Never fold or reorder constants.
-- In 34.2.2, if any Fortran step is off the 0.1 h grid, commit nothing under `reference/` and STOP (Gate G-0, D-3).
+- ~~In 34.2.2, if any Fortran step is off the 0.1 h grid, commit nothing under `reference/` and STOP (Gate G-0, D-3).~~ Superseded by D-17 (2026-12-08): the re-scoped 34.2.2 pins Fortran's off-grid schedule in the sidecar and commits the fixture.
 - If you reproduce a suspected Fortran source defect, do not fix it: report it for `docs/FORTRAN_SOURCE_DEFECTS.md` (SD-NNN).
 - NEVER go off-plan; discovered work goes in "## Discovered" and waits.
 - NEVER assume: resolve unknowns by reading code in Analysis. Anything still ambiguous becomes
@@ -65,7 +65,7 @@ approved plan (or "none"); gotchas for dependent tasks.
 
 ## Orchestrator notes
 - Agent worktrees may be cut from `main`; tell each worker to `git rebase feat/energy-balance` before execution, and rebase again on integration (plan 32 lesson). Record the post-integration commit IDs on the board.
-- Gate G-0 is conditional: stop before wave 3 only if 34.2.2 reports off-grid steps. Gate G-1 is a hard stop: do not spawn wave 6 before the user approves bounds.
+- Gate G-0 is conditional: stop before wave 3 only if 34.2.2 reports off-grid steps. (It fired; resolved by D-17, the replay schedule. Superseded for this campaign.) Gate G-1 is a hard stop: do not spawn wave 6 before the user approves bounds.
 - Spawn with the cheapest capable model (D-9). Use worktree isolation when a wave has more than one task in the same repo (D-6).
 - Escalation ladder: wave-orchestration, unchanged.
 - Verify each task with its targeted command, then run the full serial suite at wave end (D-10):

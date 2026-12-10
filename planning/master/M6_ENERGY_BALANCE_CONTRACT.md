@@ -41,7 +41,7 @@ All items must hold together. The last column gives the audit ids.
 | `iCrop` | `0` (forced by `lEnBal`); bare soil | `HYDRUS.FOR:251`; M8 |
 | `kTopT` | forced to `-1` by `lEnBal`; the input value is not used | T4, T6, T7 |
 | `iCampbell` | `0` (as the vapor contract) | |
-| Wind | any value, `Wind>0` or `Wind<=0` | A2, A13 |
+| Wind | `Wind>=0` (`Wind>0` and the `Wind=0` no-wind branch); negative wind is rejected by deck validation (`MeteoError::NegativeWindSpeed`) | A2, A13 |
 | Top water boundary | atmospheric, `KodTop=-4` start, `TopInf=t`, `WLayer=f` | `## vTop` |
 | Time stepping | `dtMaxT` reported, not applied | `## Time step` |
 | `Prec` | source-signed `Prec` is passed to `Evapor` | E24c; `## Order` |
@@ -79,8 +79,11 @@ when `lEnBal` becomes supported. Tasks 34.3.1 and 34.4.1 copy these names verbat
 | `MeteoError::EnergyBalanceRadiationUnsupported` | E8 else, E12a, E13a (second operand) | `iRadiation != 1` (`0` or `2`) | configuration, `MeteoConfig` |
 | `MeteoError::EnergyBalanceSunshineUnsupported` | E12b, E13b, C2, C3, C4 | `iSunSh != 0` (`1`, `2` or `3`) | configuration, `MeteoConfig` |
 | `MeteoError::EnergyBalanceHourlyRadiationUnsupported` | E13d | `iMetHour=1`: first record `tAtm(1)-tInit <= 0.9999*TTConv` | forcing construction, `MetForcing::new` |
-| `MeteoError::EnergyBalanceSinusoidalAirTemperatureUnsupported` | E3, T11 | `tPeriod > 0` | configuration, where the heat `t_period` is known (34.4.1) |
+| `MeteoError::EnergyBalanceSinusoidalAirTemperatureUnsupported` | E3, T11 | `tPeriod > 0` | `evapor` only. On the driver path `tPeriod > 0` is rejected earlier by `HeatConfig::new_energy_balance` with `HeatConfigError::SinusoidalTopNotSupported` (amended in the PR #3 review) |
 | `MeteoError::EnergyBalanceWaterRetryUnsupported` | M7 | a water-step retry under `lEnBal`: `VaporWaterTrial.retries > 0` (the source's `dt/3` retry, after which `MeteoInt(3)` at `HYDRUS.FOR:452` can fire; audit section 5) | run time, at the point of use in the driver |
+| `MeteoError::EnergyBalanceNonzeroStartUnsupported` | E13c | `tInit != 0` (the `iMetHour` classification and the `MeteoInt(3)` window are ported for `tInit=0`) | driver preflight, `EnergyBalanceInput.t_init` (PR #3 review) |
+| `MeteoError::EnergyBalanceAerodynamicResistanceInvalid` | A3 | `r_h` non-finite or `<= 0` (neutral branch with heights at the roughness length); the source would divide by it | `evapor`, before `SensFlux` (PR #3 review) |
+| `HeatConfigError::VaporNotSupported` | — | `lVapor=f` with `lEnBal=t` | configuration, `HeatConfig::new_energy_balance` (PR #3 review) |
 
 Unreached audit rows that are not rejections:
 
@@ -149,7 +152,8 @@ value for the `lEnBal=f` path. This is a requirement, not a rejection.
   the vapor kernels.
 - **f64 widening points (D-4).** `rTop` and `HeatFl` widen to f64 only where they enter the water and heat solvers. In the
   `Reset` `vTop` (`WATFLOW.FOR:293`), `ST`, `RT`, `PT` are `double precision` and `sngl` rounds each before the sum; the
-  rebuilt form rounds the same way.
+  rebuilt form does not: it is computed in f64 and cast to f32 by the driver before `UpdateEnergy` (a known difference,
+  documented on `VaporAtmosphericStep::watflow_v_top`).
 - **Day number (SD-007).** `Evapor` computes `DayNo=mod(sngl(t),365.)` and `HourNo=24.*mod(DayNo,1.)` with `t` in model
   units, unlike `SetMeteo`. Reproduced literally, tagged with the id, and pinned by `source_defect_sd007_*` in
   `meteo/energy.rs` (added by the G20 port). Do not fix it in the compat path.

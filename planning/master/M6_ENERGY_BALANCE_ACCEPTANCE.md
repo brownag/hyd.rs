@@ -23,10 +23,22 @@ SHA-256 `48b2b5fa802d3c507df7a044110fe88571682f8ddbe9c2139925f25bb462b7a9`).
 | Lower boundary | Fixed head |
 | Vapor | On, `iCampbell=0` |
 
-Everything outside this selection stays rejected with the typed errors in the contract's `## Rejected` section:
-`EnergyBalanceDailyMeteoUnsupported`, `EnergyBalanceRadiationUnsupported`, `EnergyBalanceSunshineUnsupported`,
-`EnergyBalanceHourlyRadiationUnsupported`, `EnergyBalanceSinusoidalAirTemperatureUnsupported` and
-`EnergyBalanceWaterRetryUnsupported`. `SurfaceEnergyBalanceUnsupported` is retired.
+Everything outside this selection stays rejected with the typed errors in the contract's `## Rejected` section, by
+entry point:
+
+- `MeteoConfig`: `EnergyBalanceDailyMeteoUnsupported`, `EnergyBalanceRadiationUnsupported`,
+  `EnergyBalanceSunshineUnsupported`; negative wind fails deck validation (`NegativeWindSpeed`).
+- `MetForcing::new`: `EnergyBalanceHourlyRadiationUnsupported`.
+- `HeatConfig::new_energy_balance`: `HeatConfigError::SinusoidalTopNotSupported` (`tPeriod>0`) and
+  `HeatConfigError::VaporNotSupported` (`lVapor=f`).
+- Driver (`step_atmospheric_energy_balance`): `VaporDriverError::Preflight` for a heat config, forcing or deck without
+  `lEnBal`; `EnergyBalanceNonzeroStartUnsupported` (`tInit != 0`, pass 0); `EnergyBalanceWaterRetryUnsupported` at run
+  time.
+- `evapor`: `EnergyBalanceAerodynamicResistanceInvalid`; it also checks the selectors above, including
+  `EnergyBalanceSinusoidalAirTemperatureUnsupported`, but the driver passes `tPeriod=0` because the heat configuration
+  has already rejected `tPeriod>0`.
+
+Crops are not rejected: `lEnBal` forces `iCrop=0` in the source. `SurfaceEnergyBalanceUnsupported` is retired.
 
 ## Evidence
 
@@ -100,6 +112,9 @@ Each of these stays rejected or unimplemented. The typed error comes from the co
 - `iRadiation` 0 or 2: `EnergyBalanceRadiationUnsupported`.
 - `iSunSh` other than 0: `EnergyBalanceSunshineUnsupported`.
 - `iMetHour=1`: `EnergyBalanceHourlyRadiationUnsupported`.
-- `tPeriod>0`: `EnergyBalanceSinusoidalAirTemperatureUnsupported`.
+- `tPeriod>0`: `HeatConfigError::SinusoidalTopNotSupported` (from `HeatConfig::new_energy_balance`).
+- `tInit != 0`: `EnergyBalanceNonzeroStartUnsupported`.
+- `lVapor=f`: `HeatConfigError::VaporNotSupported`.
+- Negative wind: `NegativeWindSpeed` (deck validation).
 - Water-step retries under `lEnBal`: `EnergyBalanceWaterRetryUnsupported`.
 - Crops (`lEnBal` forces `iCrop=0`); no typed error is defined for this in the contract.

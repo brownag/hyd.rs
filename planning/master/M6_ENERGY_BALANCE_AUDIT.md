@@ -135,7 +135,7 @@ means a Rust function with the same equation exists; "missing" means no Rust fun
 | E13b | `TIME.FOR:1004`, `:1005` | `if(iSunSh.ne.2)` guard (skip `Tt=Rad/Ra` when `iSunSh=2`) | missing | N: trigger `iSunSh=2` | f32 | none |
 | E13c | `TIME.FOR:500-505` | origin of `iMetHour`: `(tAtm-tInit).le.0.9999*TTConv` gives `1`, else `0`; evaluated once, `iInit=1`, at `TIME.FOR:368` | missing (no `iMetHour` field in `MeteoConfig`/`MeteoRecord`) | first record `tAtm=24`, `tInit=0`, `TTConv=24*60*60*tConv=24`: `24 <= 23.9976` is false, so `iMetHour=0` | integer | none |
 | E13d | `TIME.FOR:1009-1011` | `else RadH=Rad` | missing | N: trigger `iRadiation.ne.0` with `iMetHour=1`, i.e. first record at most 0.9999 day after `tInit` | f32 | none |
-| E14a | `TIME.FOR:1014` | `Albedo=0.25` default | missing | N: trigger `ThNew(NumNP)<=0.1` (`hNew(NumNP)<=-1754 cm` for this soil); the `|KodTop|=4` clamp at `hCritA=-1000` (`WATFLOW.FOR:97-98`) keeps `theta>=0.1126` | f32 | none |
+| E14a | `TIME.FOR:1014` | `Albedo=0.25` default | missing | N: trigger `ThNew(NumNP)<=0.1` (`hNew(NumNP)<=-1754 cm` for this soil); the `\|KodTop\|=4` clamp at `hCritA=-1000` (`WATFLOW.FOR:97-98`) keeps `theta>=0.1126` | f32 | none |
 | E14b | `TIME.FOR:1015` | `if(ThetaT.gt.0.25) Albedo=0.1` | missing | R: initial `ThNew=0.2852` (existing fixture, `liquid_moisture`) | f32 | none |
 | E14c | `TIME.FOR:1016` | `if(ThetaT.gt.0.1.and.ThetaT.le.0.25) Albedo=0.35-ThetaT` | missing | R*: needs `hNew(NumNP)<=-133.9 cm`; in the `lEnBal=f` T-level sidecar `h_top` crosses it at `t=5.7 h` (proxy only: `lEnBal` changes `rTop`) | f32 | none |
 | E14d | `TIME.FOR:1013-1016` | note: the `Albedo` read from `Meteo.in` (`0.23`) is overwritten here for `iRadiation.ne.2` | n/a | R (input `0.23` is unused) | f32 | none |
@@ -197,7 +197,7 @@ means a Rust function with the same equation exists; "missing" means no Rust fun
 | --- | --- | --- | --- | --- | --- | --- |
 | A1 | `TIME.FOR:1102-1108` | `rK=0.41`, `zm=zh=0.001`, `dl=0.`; `THeight=TempHeight/100.`; `WHeight=WindHeight/100.` | missing | R (`190 cm`, `200 cm`) | f32 | cm to m |
 | A2 | `TIME.FOR:1111` | `Wind.gt.0.` | missing | R: `Wind=Wind_kmd/86.4` (`TIME.FOR:515`); records give 1.74-3.01 m/s and linear interpolation keeps `Wind>0` | f32 | km/d to m/s |
-| A3 | `TIME.FOR:1112-1116` | neutral: `abs(TKelvS-TKelvA).lt.0.01`: `r_v=1./Wind/rK/rK*alog((THeight-dl)/zh)*alog((WHeight-dl)/zm)`; `goto 12` | missing | R*: needs `|TempS-TempA|<0.01 K` (not expected; decided by the run) | f32 | s/m |
+| A3 | `TIME.FOR:1112-1116` | neutral: `abs(TKelvS-TKelvA).lt.0.01`: `r_v=1./Wind/rK/rK*alog((THeight-dl)/zh)*alog((WHeight-dl)/zm)`; `goto 12` | missing | R*: needs `\|TempS-TempA\|<0.01 K` (not expected; decided by the run) | f32 | s/m |
 | A4 | `TIME.FOR:1117-1121` | stability loop start: `psim=psih=0`; `do 11 i=1,6`; `uu=Wind*rK/(alog((WHeight-dl+zm)/zm)+psim)`; `r_v=1./uu/rK*(alog((THeight-dl+zh)/zh)+psih)` | missing | R | f32 | m/s, s/m |
 | A5 | `TIME.FOR:1122-1125` | `i.eq.1`: `rvMin=0.1*r_v`, `rvMax=10.0*r_v` | missing | R | f32 | s/m |
 | A6 | `TIME.FOR:1126-1131` | `i>1`: `r_v>rvMax` gives `r_v=rvMax`, `goto 12`; `r_v<rvMin` gives `r_v=rvMin`, `goto 12` | missing | R*: needs the stability correction to move `r_v` by more than a factor 10 (extreme `TempS-TempA`; not expected) | f32 | s/m |

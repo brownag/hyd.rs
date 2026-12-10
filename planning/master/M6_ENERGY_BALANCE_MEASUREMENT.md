@@ -19,7 +19,7 @@ The enbal Rust run (4322 steps, two passes each, release) takes `0.37 s` of wall
 - Fixture, sidecar and executable pins hold; the four deck files match both manifests' `input_sha256`.
 - `rows` = `steps` = 4322; Rust runs all 4322 steps with no driver error and no water retry.
 - Every print time `24, 48, ..., 240` is hit bitwise (`step.time.to_bits() == tPrint.to_bits()`).
-- Step-1 `dtMaxT` (reported, not asserted): pass 1 `0.0385575 h`, pass 2 `0.0556152 h` against Fortran's step-2 `dt` (`dtOpt`) `0.055615 h`. Pass 2 reproduces `dtOpt` (to the `e12.5` print); pass 1 (`0.03856`) does not, because it is evaluated on the pass-one temperature estimate. Step 1 itself is replayed with `dt = 0.1 h` as printed.
+- Step-1 `dtMaxT` (reported, not asserted): pass 1 `0.0385575 h`, pass 2 `0.0556152 h` against Fortran's step-2 `dt` (`dtOpt`) `0.055615 h`. Pass 2 reproduces `dtOpt` (to the `e13.5` print); pass 1 (`0.03856`) does not, because it is evaluated on the pass-one temperature estimate. Step 1 itself is replayed with `dt = 0.1 h` as printed.
 
 ## Existing Met Fields (12) Under the Current Bounds
 
@@ -56,7 +56,7 @@ Signed difference is Rust minus Fortran. `Max rel` is `|d|/|Fortran|` over steps
 | `heat_fl` | 0.1734 | 4194 (232.96) | 14.009 / 13.836 | 20.9 | 2382 (132.29) | 0.00312 | 0.0401 | 0.0902 | 0.173 | 44.327 | 3.91e-03 |
 | `balance` | 1.526e-05 | 1447 (80.454) | 7.6294e-06 / -7.6294e-06 | 59.7 | 1487 (82.678) | 9.54e-07 | 3.81e-06 | 1.14e-05 | 1.53e-05 | 1.5259e-05 | 1.00e+00 |
 
-All six physical terms agree to `0.14%-0.58%` of their peak magnitude at the worst step and to far less at the median. The `e13.5` print floor of the Fortran columns is about `5e-5` at 10 MJ/m2/d; the max differences are `2.8e3` (`Rnl`) to `2.3e6` (`Rn`) times the print floor at the worst step, so they are not print rounding. Rust values are f32 as in the source (D-4).
+All six physical terms agree to `0.14%-0.58%` of their peak magnitude at the worst step and to far less at the median. The `e13.5` print floor of the Fortran columns (half a unit in the fifth significant digit) is `5e-4` at 10 MJ/m2/d. At each term's maximum-difference step the difference is well above that floor (`Rnl`: `0.0232` against a floor of `5e-4` at `-10.692`, about `46` times), so the differences are not print rounding. The helper's `max_abs_over_e135_floor` (`2.8e3` for `Rnl` to `2.3e6` for `Rn`) is the maximum per-step ratio over all steps; it occurs where the Fortran value, and so its floor, is small, not at the maximum-difference step. Rust values are f32 as in the source (D-4).
 
 ## Systematic Sign or Offset
 
@@ -82,8 +82,8 @@ The max abs difference of `Rns`/`Rn` grows through the 24 h print interval (max 
 
 | Series | p50 | p90 | p99 | max | mean |
 |---|--:|--:|--:|--:|--:|
-| Rust `|Balance|` | 9.54e-07 | 3.81e-06 | 7.63e-06 | 1.53e-05 | 1.34e-06 |
-| Fortran `|Balance|` | 9.54e-07 | 3.81e-06 | 7.63e-06 | 1.53e-05 | 1.28e-06 |
+| Rust `\|Balance\|` | 9.54e-07 | 3.81e-06 | 7.63e-06 | 1.53e-05 | 1.34e-06 |
+| Fortran `\|Balance\|` | 9.54e-07 | 3.81e-06 | 7.63e-06 | 1.53e-05 | 1.28e-06 |
 
 Closure is at f32 resolution for both: the maximum `|Balance|` is `1.526e-5 MJ/m2/d` for Rust and for Fortran, against column values of order `10`. The distributions agree at p50, p90 and p99 (`9.54e-7`, `3.81e-6`, `7.63e-6`); the means are `1.34e-6` (Rust) and `1.28e-6` (Fortran).
 
@@ -98,15 +98,16 @@ Closure is at f32 resolution for both: the maximum `|Balance|` is `1.526e-5 MJ/m
 
 ## Top Mode (`KodTop`) and `rTop`
 
-`UpdateEnergy` corrects only when `rTop > vTop`, so the top-mode sequence matters.
+`UpdateEnergy` corrects only when `rTop > 0` and `rTop > vTop`, with `vTop` the WATFLOW value (ADR 0024), so the top-mode sequence matters.
 
 - Rust `kod_top` sign vs Fortran `RUN_INF` `KodT` sign: **6 of 4322 steps disagree** (steps 1086, 1426, 1441, 1913, 1931, 1949). Each is a single isolated step at a switch edge where Rust `rTop` and `vTop` are close (step 1086: `rTop 0.026906`, `vTop 0.026360`; step 1426: `0.011923`, `0.011819`).
 - Flux-mode steps: Rust `3228`, Fortran `3232`. Sign changes: Rust 186, Fortran 186 (the same switch count; the switches occur within one step of each other).
-- Rust pass-two `rTop` (cm/h): min `-0.0985`, p50 `0.0132`, p90 `0.0489`, max `0.0708`. Steps with `rTop > vTop`: `3400` (of which `1094` in head mode, where `UpdateEnergy` acts).
+- Rust pass-two `rTop` (cm/h): min `-0.0985`, p50 `0.0132`, p90 `0.0489`, max `0.0708`. Switching diagnostic (accepted-state `rTop` against the switching `vTop`, not the `UpdateEnergy` condition): `rTop > vTop` on `3400` steps, `1094` of them in head mode.
+- `UpdateEnergy` corrections, counted from the driver's `EnergyBalanceReport.corrected` (the terms changed): pass one `2975` steps, pass two `1921` steps (`1094` in head mode, `827` in flux mode).
 
 ## Record-Boundary Check (open risk, descriptive)
 
-Record times are `24, 48, 72, 96, 120, 144, 168, 192, 216, 240` h. Nine steps start exactly at a record time (steps 432, 864, 1296, 1729, 2162, 2594, 3026, 3458, 3890; the tenth record, 240 h, ends the run). The table gives the signed Rust-minus-Fortran difference on those nine steps, the abs-difference max on them, on the four steps after each, and on all other steps.
+Record times are `24, 48, 72, 96, 120, 144, 168, 192, 216, 240` h. Nine steps start exactly at a record time (steps 432, 864, 1296, 1729, 2162, 2594, 3026, 3458, 3890; the tenth record, 240 h, ends the run). The table gives the signed Rust-minus-Fortran difference on those nine steps, the abs-difference max on them, on the four steps after each, and on all other steps. The three groups are disjoint: "all other steps" excludes the boundary steps and the four steps after each.
 
 | Term | Signed diff at the nine boundary steps | Max abs, boundary steps | Max abs, next 4 steps | Max abs, all other steps |
 |---|---|--:|--:|--:|
@@ -128,7 +129,7 @@ Measured maxima (MJ/m2/d): `Rns 0.1247`, `Rnl 0.0232`, `Rn 0.1212`, `SensFlux 0.
 |---|---|---|---|---|---|---|---|
 | A (tight) | `1.25 x` max, 2 sig. digits | 0.16 (1.28x) | 0.030 (1.29x) | 0.15 (1.24x) | 0.080 (1.27x) | 0.23 (1.25x) | 0.22 (1.27x) |
 | B | `2 x` max | 0.25 (2.0x) | 0.047 (2.0x) | 0.25 (2.1x) | 0.13 (2.1x) | 0.37 (2.0x) | 0.35 (2.0x) |
-| C (peak-scaled) | `1%` of the Fortran peak `|value|` (`abs_reference` style) | 0.858 (6.9x) | 0.167 (7.2x) | 0.703 (5.8x) | 0.109 (1.74x) | 0.325 (1.76x) | 0.443 (2.6x) |
+| C (peak-scaled) | `1%` of the Fortran peak `\|value\|` (`abs_reference` style) | 0.858 (6.9x) | 0.167 (7.2x) | 0.703 (5.8x) | 0.109 (1.74x) | 0.325 (1.76x) | 0.443 (2.6x) |
 
 `Balance` closure (gate `|Balance| <=` on the Rust series, not on Rust-minus-Fortran, which is noise): A `3e-5` (2.0x), B `5e-5` (3.3x), C `1e-4` (6.6x); the Fortran maximum is the same `1.526e-5`.
 
