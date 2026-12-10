@@ -691,7 +691,7 @@ fn enbal_met_fields_pass_existing_criteria() {
     let crit = load_criteria();
     assert_eq!(vec_f64(&fixture["time_points"]), run.time_points);
     assert_eq!(vec_f64(&fixture["node_depths"]), run.node_depths);
-    let failures: Vec<String> = evaluate_fields(&run, &fixture, &crit)
+    let failures: Vec<String> = evaluate_fields(run, fixture, crit)
         .iter()
         .filter(|r| !(r.rust.is_finite() && r.err <= r.bound))
         .map(|r| {
