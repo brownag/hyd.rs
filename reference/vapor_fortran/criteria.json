@@ -1,5 +1,5 @@
 {
- "approved_at": "2026-11-14",
+ "approved_at": "2026-12-11",
  "approved_by": "user (repository owner)",
  "checks": {
   "heat_balance_interior": {
@@ -398,6 +398,21 @@
    "rule": "max_abs_exceeds_zero_floor_each_case",
    "unit": "field"
   },
+  "met_vapor_fields_nonzero": {
+   "cases": [
+    "vapor_met_bare_soil_on"
+   ],
+   "factor_of_tolerance": 1.0,
+   "fields": [
+    "con_vh",
+    "con_vt",
+    "v_vapor",
+    "v_vap_iso",
+    "v_vap_term"
+   ],
+   "rule": "max_abs_exceeds_zero_floor_each_case",
+   "unit": "field"
+  },
   "vapor_fields_nonzero": {
    "cases": [
     "vapor_isothermal_head_gradient",
@@ -607,6 +622,6 @@
    }
   }
  },
- "revision_note": "post-failure owner override of v1 (sha256 d645cae2a0ba44219eed7b53185abb09a1815ee481041f4e7a3b9fbc0cbbf008); only v_vapor, v_vap_term, v_total zero_rule changed; v4 (task 28.3, 2026-11-13) adds only checks.water_balance_interior_step_off_reference (static-water consistency, case vapor_nonuniform_step_off) and rebinds contract_revision/contract_sha256 to the v4 contract section; v5 (task 30.6.1, G30.6 approved 2026-11-14) adds only discrimination entries free_drain_on_off_{liquid_moisture,temperature_c}, closed_flux_on_off_temperature_c, flux_known_on_off_temperature_c and nonzero entries closed_vapor_fields_nonzero, dry_iso_vapor_fields_nonzero, free_drain_vapor_fields_nonzero; contract_revision/contract_sha256 unchanged; v6 (C5, user decision 2026-11-15) adds only discrimination entry closed_flux_on_off_liquid_moisture at factor_of_tolerance 0.85 (largest passing factor 0.8571); contract_revision/contract_sha256 unchanged; v7 (task 31.2.3, GATE A approved 2026-11-15, Option M1) adds only discrimination entry flux_known_on_off_liquid_moisture at factor_of_tolerance 0.75 (largest passing factor 0.7619); contract_revision/contract_sha256 unchanged; v8 (task 33.4.1, Gate G-1 / D-13 approved 2026-11-24, Option B) adds only checks.t_level_boundary_flux (absolute 5e-6, relative 2e-4, scale ref_abs, unit cm/h) and checks.t_level_cumulative_flux (absolute 2.5e-4, relative 2e-4, scale ref_abs, unit cm) for vapor_met_bare_soil_on T_LEVEL.OUT parity; contract_revision/contract_sha256 unchanged; v9 (2026-11-24, storage-only) records deterministic gzip JSON sidecar path and omission of redundant time_points; approved numerical bounds and contract_revision/contract_sha256 unchanged; v10 (task 34.6.1, Gate G-1 / D-13 approved 2026-12-08, Option B) adds only seven checks entries for the vapor_met_enbal_bare_soil_on METEO.OUT energy terms: meteo_energy_rns 0.25, meteo_energy_rnl 0.047, meteo_energy_rn 0.25, meteo_energy_sens_flux 0.13, meteo_energy_lat_evap 0.37, meteo_energy_heat_fl 0.35 (|rust - fortran| per step) and meteo_energy_balance_closure 5e-5 (|Balance_rust| per Rust step), all relative 0, scale none, unit MJ/m2/d; contract_revision/contract_sha256 unchanged (v9 to v10)",
+ "revision_note": "post-failure owner override of v1 (sha256 d645cae2a0ba44219eed7b53185abb09a1815ee481041f4e7a3b9fbc0cbbf008); only v_vapor, v_vap_term, v_total zero_rule changed; v4 (task 28.3, 2026-11-13) adds only checks.water_balance_interior_step_off_reference (static-water consistency, case vapor_nonuniform_step_off) and rebinds contract_revision/contract_sha256 to the v4 contract section; v5 (task 30.6.1, G30.6 approved 2026-11-14) adds only discrimination entries free_drain_on_off_{liquid_moisture,temperature_c}, closed_flux_on_off_temperature_c, flux_known_on_off_temperature_c and nonzero entries closed_vapor_fields_nonzero, dry_iso_vapor_fields_nonzero, free_drain_vapor_fields_nonzero; contract_revision/contract_sha256 unchanged; v6 (C5, user decision 2026-11-15) adds only discrimination entry closed_flux_on_off_liquid_moisture at factor_of_tolerance 0.85 (largest passing factor 0.8571); contract_revision/contract_sha256 unchanged; v7 (task 31.2.3, GATE A approved 2026-11-15, Option M1) adds only discrimination entry flux_known_on_off_liquid_moisture at factor_of_tolerance 0.75 (largest passing factor 0.7619); contract_revision/contract_sha256 unchanged; v8 (task 33.4.1, Gate G-1 / D-13 approved 2026-11-24, Option B) adds only checks.t_level_boundary_flux (absolute 5e-6, relative 2e-4, scale ref_abs, unit cm/h) and checks.t_level_cumulative_flux (absolute 2.5e-4, relative 2e-4, scale ref_abs, unit cm) for vapor_met_bare_soil_on T_LEVEL.OUT parity; contract_revision/contract_sha256 unchanged; v9 (2026-11-24, storage-only) records deterministic gzip JSON sidecar path and omission of redundant time_points; approved numerical bounds and contract_revision/contract_sha256 unchanged; v10 (task 34.6.1, Gate G-1 / D-13 approved 2026-12-08, Option B) adds only seven checks entries for the vapor_met_enbal_bare_soil_on METEO.OUT energy terms: meteo_energy_rns 0.25, meteo_energy_rnl 0.047, meteo_energy_rn 0.25, meteo_energy_sens_flux 0.13, meteo_energy_lat_evap 0.37, meteo_energy_heat_fl 0.35 (|rust - fortran| per step) and meteo_energy_balance_closure 5e-5 (|Balance_rust| per Rust step), all relative 0, scale none, unit MJ/m2/d; contract_revision/contract_sha256 unchanged (v9 to v10); v11 (task 35.2.1, Gate D-9 approved 2026-12-11, Option A) adds only discrimination.met_vapor_fields_nonzero for vapor_met_bare_soil_on with fields con_vh, con_vt, v_vapor, v_vap_iso, v_vap_term at factor_of_tolerance 1.0; contract_revision/contract_sha256 unchanged",
  "schema_version": "vapor-criteria-v2"
 }

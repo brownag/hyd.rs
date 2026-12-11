@@ -20,7 +20,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vapor_met::{MetRun, RunOptions, StepTrace};
 
-const CRITERIA_SHA256: &str = "48b2b5fa802d3c507df7a044110fe88571682f8ddbe9c2139925f25bb462b7a9";
+const CRITERIA_SHA256: &str = "4c89f61a1be36d9bb6cbd552d2264f1d381708180e0bd1060b3992c4643f9a73";
 const SIDECAR_SHA256: &str = "09c7c89bd9fc1f0f17bf148c09f2acc97c784512ec6e4c55ac492c7db6d598a9";
 const SWITCH_TIMES: [f64; 3] = [42.7, 120.1, 200.3];
 

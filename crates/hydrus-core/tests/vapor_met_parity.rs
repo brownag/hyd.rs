@@ -28,7 +28,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vapor_met::{KodChange, MetRun, RunOptions};
 
-const CRITERIA_SHA256: &str = "48b2b5fa802d3c507df7a044110fe88571682f8ddbe9c2139925f25bb462b7a9";
+const CRITERIA_SHA256: &str = "4c89f61a1be36d9bb6cbd552d2264f1d381708180e0bd1060b3992c4643f9a73";
 const FIXTURE_SHA256: &str = "75b4207387dff4838fba38c88eaed2527f7e450683e0f12ed418061abdd9a877";
 /// Fortran `KodT` switches (RUN_INF.OUT of the pinned run, task 31.2.1 gate): the first
 /// step whose printed `KodT` has the new value, as time at the end of that step.
@@ -590,6 +590,83 @@ fn met_run_switches_on_the_fortran_steps() {
     // 2400 steps of 0.1 h, none shortened.
     assert_eq!(o.run.steps.len(), 2400);
     assert!(o.run.steps.iter().all(|s| (s.timestep - 0.1).abs() < 1e-9));
+}
+
+/// Per-time zero floor (`criteria.json` v11 `discrimination.met_vapor_fields_nonzero`):
+/// returns `(max_abs_all_times, post_initial_points_above_floor)` where a point at `t > 0`
+/// exceeds the floor iff `|v| > frac * max_n |row[n]|`.
+fn series_exceeds_zero_floor(series: &[Vec<f64>], frac: f64) -> (f64, usize) {
+    let max_all = series.iter().flatten().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let above_points = series
+        .iter()
+        .skip(1)
+        .map(|row| {
+            let floor = frac * row.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            row.iter().filter(|v| v.abs() > floor).count()
+        })
+        .sum();
+    (max_all, above_points)
+}
+
+/// Gate D-9 / G27: both the pinned Fortran fixture and the Rust candidate have nonzero
+/// post-initial vapor transport fields under `criteria.json` v11 `met_vapor_fields_nonzero`.
+#[test]
+fn met_vapor_fields_nonzero_discriminates() {
+    let o = out();
+    let spec = &o.criteria["discrimination"]["met_vapor_fields_nonzero"];
+    assert_eq!(spec["rule"], "max_abs_exceeds_zero_floor_each_case");
+    assert_eq!(spec["unit"], "field");
+    let cases: Vec<&str> = spec["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .map(|v| v.as_str().expect("case str"))
+        .collect();
+    assert_eq!(cases, [vapor_met::CASE]);
+    let factor = spec["factor_of_tolerance"]
+        .as_f64()
+        .expect("factor_of_tolerance");
+    assert!(factor.is_finite() && factor > 0.0);
+    let fields: Vec<&str> = spec["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .map(|v| v.as_str().expect("field str"))
+        .collect();
+    assert_eq!(
+        fields,
+        ["con_vh", "con_vt", "v_vapor", "v_vap_iso", "v_vap_term"]
+    );
+    for field in fields {
+        let frac = o.crits[field].fraction.expect("zero_rule fraction") * factor;
+        let ref_series = matrix(&o.fixture["vapor_fields"][field]);
+        let cand_series = &o.run.vapor[field];
+        let (max_ref, above_ref) = series_exceeds_zero_floor(&ref_series, frac);
+        let (max_cand, above_cand) = series_exceeds_zero_floor(cand_series, frac);
+        println!(
+            "nonzero {} {field}: reference {max_ref:e} ({above_ref} pts > floor) candidate {max_cand:e} ({above_cand} pts > floor)",
+            vapor_met::CASE
+        );
+        assert!(
+            max_ref > 0.0 && above_ref > 0,
+            "{}/{field}: reference below zero floor (max_ref={max_ref:e}, above_ref={above_ref})",
+            vapor_met::CASE
+        );
+        assert!(
+            max_cand > 0.0 && above_cand > 0,
+            "{}/{field}: candidate below zero floor (max_cand={max_cand:e}, above_cand={above_cand})",
+            vapor_met::CASE
+        );
+    }
+    // Negative: all-zero and t=0-only series fail post-initial discrimination.
+    assert_eq!(
+        series_exceeds_zero_floor(&[vec![0.0, 0.0], vec![0.0, 0.0]], 0.001),
+        (0.0, 0)
+    );
+    assert_eq!(
+        series_exceeds_zero_floor(&[vec![5.0, 0.0], vec![0.0, 0.0]], 0.001).1,
+        0
+    );
 }
 
 /// Negative checks: the comparator and the switch assertion reject tampered inputs.
