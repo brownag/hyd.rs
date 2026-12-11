@@ -31,16 +31,16 @@ Branch: `feat/plan-35` (cut from `main` at `f8f44a7`, D-6). Optional PR checkpoi
 | 5 | 35.5.1 | G30 | done | `9bff137`, `5f2f67f` |
 | checkpoint | PR-A | G27+G30 | branched (`feat/plan-35-pr-a-g30`, G30 done; G27 gated on D-9) | `5f2f67f` |
 | 6 | 35.6.1 | G29 | done | `0b98de2`, `b977f11` |
-| 7 | 35.7.1 | G29 | in_progress | |
-| gate | H-1 | G29 | pending | |
-| 8 | 35.8.1 | G29 | pending | |
-| checkpoint | PR-B | G29 | optional | |
+| 7 | 35.7.1 | G29 | done | `afa3856`, `fe50e2f` |
+| gate | H-1 | G29 | awaiting-approval (plus 2 `iHyst=3` `src/` blockers) | |
+| 8 | 35.8.1 | G29 | blocked (Gate H-1) | |
+| checkpoint | PR-B | G29 | branched (`feat/plan-35-pr-b-g29-pre-gate`, pre-Gate H-1) | `fe50e2f` |
 | 9 | 35.9.1 | G35 | done | `5087b7a`, `9f078a1` |
 | 9 | 35.9.2 | G35 | done | `ba225ab`, `755c3c8` |
-| 10 | 35.10.1 | G35 | pending | |
-| 11 | 35.11.1 | G35 | pending | |
+| 10 | 35.10.1 | G35 | done | `4937e73`, `1547a29` |
+| 11 | 35.11.1 | G35 | in_progress | |
 | gate | DP-1 | G35 | pending | |
-| 12 | 35.12.1 | G35 | pending | |
+| 12 | 35.12.1 | G35 | blocked (Gate DP-1) | |
 
 ## Orchestrator log
 
