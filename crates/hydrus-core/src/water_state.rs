@@ -13,6 +13,7 @@ pub struct WaterState {
     pub(crate) accounting: WaterAccounting,
     pub(crate) atmospheric: AtmosphericState,
     pub(crate) hysteresis: Option<HysteresisState>,
+    pub(crate) theta_immobile: Option<Vec<f64>>,
 }
 
 /// Counters and cumulative diagnostics changed only by accepted steps.
@@ -46,11 +47,34 @@ impl WaterState {
             accounting: WaterAccounting::default(),
             atmospheric: AtmosphericState::default(),
             hysteresis: None,
+            theta_immobile: None,
         })
+    }
+
+    /// Constructs a water state with opt-in immobile-domain water contents for dual-porosity runs (`iDualPor = 1, 2`).
+    pub fn new_dual_porosity(
+        time: f64,
+        heads: Vec<f64>,
+        water_contents: Vec<f64>,
+        theta_immobile: Vec<f64>,
+    ) -> Result<Self, WaterStepError> {
+        let mut state = Self::new(time, heads, water_contents)?;
+        if theta_immobile.len() != state.heads.len() {
+            return Err(WaterStepError::DimensionMismatch);
+        }
+        validate_finite("theta_immobile", &theta_immobile)?;
+        state.theta_immobile = Some(theta_immobile);
+        Ok(state)
     }
 
     /// Attaches validated per-node hysteresis state to this water state.
     pub fn with_hysteresis(mut self, hysteresis: HysteresisState) -> Result<Self, WaterStepError> {
+        if self.theta_immobile.is_some() {
+            return Err(WaterStepError::UnsupportedConfiguration {
+                name: "hysteresis_with_dual_porosity",
+                value: 1,
+            });
+        }
         if hysteresis.node_count() != self.heads.len() {
             return Err(WaterStepError::InvalidState {
                 reason: "hysteresis node count must match water state",
@@ -82,6 +106,9 @@ impl WaterState {
     }
     pub fn hysteresis(&self) -> Option<&HysteresisState> {
         self.hysteresis.as_ref()
+    }
+    pub fn immobile_water_contents(&self) -> Option<&[f64]> {
+        self.theta_immobile.as_deref()
     }
 }
 
@@ -121,6 +148,10 @@ pub struct WaterWorkspace {
     snapshot_atmospheric: AtmosphericState,
     pub(crate) snapshot_hysteresis: Option<HysteresisState>,
     pub(crate) trial_hysteresis: Option<HysteresisState>,
+    pub(crate) snapshot_immobile: Vec<f64>,
+    pub(crate) trial_immobile_water: Vec<f64>,
+    pub(crate) trial_immobile_sink: Vec<f64>,
+    pub(crate) trial_immobile_w_transf: f64,
     pub(crate) atmospheric_transitions: Vec<AtmosphericTransition>,
     pub(crate) atmospheric_transition_count: usize,
 }
@@ -161,6 +192,10 @@ impl WaterWorkspace {
             snapshot_atmospheric: AtmosphericState::default(),
             snapshot_hysteresis: None,
             trial_hysteresis: None,
+            snapshot_immobile: Vec::new(),
+            trial_immobile_water: Vec::new(),
+            trial_immobile_sink: Vec::new(),
+            trial_immobile_w_transf: 0.0,
             atmospheric_transitions: vec![
                 AtmosphericTransition {
                     from_mode: UpperBoundaryMode::AtmosphericFlux,
@@ -187,8 +222,43 @@ impl WaterWorkspace {
         Ok(workspace)
     }
 
+    /// Preallocates workspace buffers including rollback-safe dual-porosity immobile buffers.
+    pub fn new_dual_porosity(
+        node_count: usize,
+        transition_capacity: usize,
+    ) -> Result<Self, WaterStepError> {
+        let mut workspace = Self::with_transition_capacity(node_count, transition_capacity)?;
+        workspace.enable_dual_porosity()?;
+        Ok(workspace)
+    }
+
+    /// Preallocates fixed-size immobile-domain snapshot and trial buffers on this workspace.
+    pub fn enable_dual_porosity(&mut self) -> Result<(), WaterStepError> {
+        if self.snapshot_hysteresis.is_some() || self.trial_hysteresis.is_some() {
+            return Err(WaterStepError::UnsupportedConfiguration {
+                name: "hysteresis_with_dual_porosity",
+                value: 1,
+            });
+        }
+        let count = self.node_count();
+        self.snapshot_immobile = vec![0.0; count];
+        self.trial_immobile_water = vec![0.0; count];
+        self.trial_immobile_sink = vec![0.0; count];
+        self.trial_immobile_w_transf = 0.0;
+        Ok(())
+    }
+
     /// Preallocates or reconfigures hysteresis snapshot and trial buffers for `mode`.
     pub fn enable_hysteresis(&mut self, mode: HysteresisMode) -> Result<(), WaterStepError> {
+        if !self.snapshot_immobile.is_empty()
+            || !self.trial_immobile_water.is_empty()
+            || !self.trial_immobile_sink.is_empty()
+        {
+            return Err(WaterStepError::UnsupportedConfiguration {
+                name: "hysteresis_with_dual_porosity",
+                value: 1,
+            });
+        }
         let count = self.node_count();
         self.snapshot_hysteresis = Some(HysteresisState::preallocate_for_workspace(count, mode)?);
         self.trial_hysteresis = Some(HysteresisState::preallocate_for_workspace(count, mode)?);
@@ -232,6 +302,32 @@ impl WaterWorkspace {
                 });
             }
         }
+        match &state.theta_immobile {
+            Some(accepted) => {
+                if self.snapshot_immobile.len() != accepted.len()
+                    || self.trial_immobile_water.len() != accepted.len()
+                    || self.trial_immobile_sink.len() != accepted.len()
+                {
+                    return Err(WaterStepError::InvalidWorkspace {
+                        reason: "workspace dual-porosity buffers do not match state",
+                    });
+                }
+                self.snapshot_immobile.copy_from_slice(accepted);
+                self.trial_immobile_water.copy_from_slice(accepted);
+                self.trial_immobile_sink.fill(0.0);
+                self.trial_immobile_w_transf = 0.0;
+            }
+            None => {
+                if !self.snapshot_immobile.is_empty()
+                    || !self.trial_immobile_water.is_empty()
+                    || !self.trial_immobile_sink.is_empty()
+                {
+                    return Err(WaterStepError::InvalidWorkspace {
+                        reason: "workspace dual-porosity buffers do not match state",
+                    });
+                }
+            }
+        }
         Ok(())
     }
 
@@ -266,6 +362,33 @@ impl WaterWorkspace {
                 return Err(WaterStepError::InvalidWorkspace {
                     reason: "workspace hysteresis buffers do not match state",
                 });
+            }
+        }
+        match &mut state.theta_immobile {
+            Some(accepted) => {
+                if self.snapshot_immobile.len() != accepted.len()
+                    || self.trial_immobile_water.len() != accepted.len()
+                    || self.trial_immobile_sink.len() != accepted.len()
+                {
+                    return Err(WaterStepError::InvalidWorkspace {
+                        reason: "workspace dual-porosity buffers do not match state",
+                    });
+                }
+                accepted.copy_from_slice(&self.snapshot_immobile);
+                self.trial_immobile_water
+                    .copy_from_slice(&self.snapshot_immobile);
+                self.trial_immobile_sink.fill(0.0);
+                self.trial_immobile_w_transf = 0.0;
+            }
+            None => {
+                if !self.snapshot_immobile.is_empty()
+                    || !self.trial_immobile_water.is_empty()
+                    || !self.trial_immobile_sink.is_empty()
+                {
+                    return Err(WaterStepError::InvalidWorkspace {
+                        reason: "workspace dual-porosity buffers do not match state",
+                    });
+                }
             }
         }
         Ok(())
@@ -420,5 +543,134 @@ mod hysteresis_state_tests {
         len_ws.restore(&mut len_state).unwrap();
         assert_eq!(len_state, len_original);
         assert_eq!(len_ws.trial_hysteresis.as_ref(), len_original.hysteresis());
+    }
+}
+
+#[cfg(test)]
+mod dual_porosity_state_tests {
+    use super::*;
+    use crate::hydraulics::{
+        HystereticVanGenuchtenParameters, InitialBranch, VanGenuchtenParameters,
+    };
+
+    #[test]
+    fn water_state_new_dual_porosity_validates_lengths_finiteness_and_hysteresis_exclusion() {
+        let state = WaterState::new_dual_porosity(
+            0.0,
+            vec![-100.0, -90.0, -80.0],
+            vec![0.25, 0.26, 0.27],
+            vec![0.12, 0.13, 0.14],
+        )
+        .unwrap();
+        assert_eq!(
+            state.immobile_water_contents(),
+            Some(&[0.12, 0.13, 0.14][..])
+        );
+
+        assert_eq!(
+            WaterState::new_dual_porosity(0.0, vec![-100.0; 3], vec![0.25; 3], vec![0.12; 2],),
+            Err(WaterStepError::DimensionMismatch)
+        );
+        assert_eq!(
+            WaterState::new_dual_porosity(
+                0.0,
+                vec![-100.0; 3],
+                vec![0.25; 3],
+                vec![0.12, f64::NAN, 0.14],
+            ),
+            Err(WaterStepError::NonFiniteInput {
+                name: "theta_immobile"
+            })
+        );
+
+        let drying = VanGenuchtenParameters::new(0.05, 0.45, 0.02, 1.8, 10.0).unwrap();
+        let params = HystereticVanGenuchtenParameters::new(drying, 0.40, 0.04, 6.0).unwrap();
+        let kp = HysteresisState::new_kool_parker(
+            HysteresisMode::KoolParkerRetention,
+            InitialBranch::Drying,
+            &[-100.0; 3],
+            &[0; 3],
+            &[&params],
+        )
+        .unwrap();
+        assert_eq!(
+            state.with_hysteresis(kp),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "hysteresis_with_dual_porosity",
+                value: 1
+            })
+        );
+
+        let single = WaterState::new(0.0, vec![-100.0; 3], vec![0.25; 3]).unwrap();
+        assert_eq!(single.immobile_water_contents(), None);
+    }
+
+    #[test]
+    fn workspace_snapshot_and_restore_preserve_immobile_atomically_without_reallocating() {
+        let mut state = WaterState::new_dual_porosity(
+            1.0,
+            vec![-100.0, -90.0, -80.0],
+            vec![0.25, 0.26, 0.27],
+            vec![0.12, 0.13, 0.14],
+        )
+        .unwrap();
+        let original = state.clone();
+        let mut workspace = WaterWorkspace::new_dual_porosity(3, 0).unwrap();
+
+        workspace.snapshot(&state).unwrap();
+        let snap_ptr = workspace.snapshot_immobile.as_ptr();
+        let snap_cap = workspace.snapshot_immobile.capacity();
+        let trial_ptr = workspace.trial_immobile_water.as_ptr();
+        let trial_cap = workspace.trial_immobile_water.capacity();
+        let sink_ptr = workspace.trial_immobile_sink.as_ptr();
+        let sink_cap = workspace.trial_immobile_sink.capacity();
+
+        workspace.trial_heads[1] = -20.0;
+        workspace.trial_water[1] = 0.35;
+        workspace.trial_immobile_water[1] = 0.19;
+        workspace.trial_immobile_sink[1] = 0.05;
+        workspace.trial_immobile_w_transf = 0.05;
+        if let Some(im) = state.theta_immobile.as_mut() {
+            im[1] = 0.18;
+        }
+
+        workspace.restore(&mut state).unwrap();
+        assert_eq!(state, original);
+        assert_eq!(workspace.trial_immobile_water, vec![0.12, 0.13, 0.14]);
+        assert_eq!(workspace.trial_immobile_sink, vec![0.0, 0.0, 0.0]);
+        assert_eq!(workspace.trial_immobile_w_transf, 0.0);
+        assert_eq!(workspace.snapshot_immobile.as_ptr(), snap_ptr);
+        assert_eq!(workspace.snapshot_immobile.capacity(), snap_cap);
+        assert_eq!(workspace.trial_immobile_water.as_ptr(), trial_ptr);
+        assert_eq!(workspace.trial_immobile_water.capacity(), trial_cap);
+        assert_eq!(workspace.trial_immobile_sink.as_ptr(), sink_ptr);
+        assert_eq!(workspace.trial_immobile_sink.capacity(), sink_cap);
+
+        let single_ws = WaterWorkspace::new(3).unwrap();
+        assert_eq!(single_ws.snapshot_immobile.capacity(), 0);
+        assert_eq!(single_ws.trial_immobile_water.capacity(), 0);
+        assert_eq!(single_ws.trial_immobile_sink.capacity(), 0);
+
+        let mut single_ws_mut = single_ws;
+        assert!(matches!(
+            single_ws_mut.snapshot(&state),
+            Err(WaterStepError::InvalidWorkspace { .. })
+        ));
+        let mut single_state = WaterState::new(0.0, vec![-100.0; 3], vec![0.25; 3]).unwrap();
+        assert!(matches!(
+            workspace.snapshot(&single_state),
+            Err(WaterStepError::InvalidWorkspace { .. })
+        ));
+        assert!(matches!(
+            workspace.restore(&mut single_state),
+            Err(WaterStepError::InvalidWorkspace { .. })
+        ));
+        assert_eq!(
+            workspace.enable_hysteresis(HysteresisMode::KoolParkerRetention),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "hysteresis_with_dual_porosity",
+                value: 1
+            })
+        );
     }
 }
