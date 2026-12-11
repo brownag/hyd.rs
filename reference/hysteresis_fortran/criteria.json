@@ -1,0 +1,488 @@
+{
+ "approved_at": "2026-12-11",
+ "approved_by": "user (repository owner)",
+ "cases": [
+  "hyst_drain_i1",
+  "hyst_imbib_i1",
+  "hyst_imbib_i2",
+  "hyst_cycle_i1",
+  "hyst_cycle_i2",
+  "hyst_cycle_i3_air",
+  "hyst_cycle_i3_noair"
+ ],
+ "contract_path": "planning/master/M7_HYSTERESIS_CONTRACT.md",
+ "contract_sha256": "ebba9d2663f55df4c5721662811a3ea55cece8b2b31f4fd9332034ce39344286",
+ "executable_sha256": "af18ed72dbb7aaed33b56afabda5e3ec7d9c74952c8cec48b355a3a1595a9343",
+ "gate": "Gate H-1 (Option A1)",
+ "measurement_report": "planning/master/M7_HYSTERESIS_MEASUREMENT.md",
+ "modes": {
+  "adaptive": {
+   "balance": {
+    "bot_flux": {
+     "absolute": 0.035,
+     "assumptions": [
+      "adaptive mode across all 7 cases at printed BALANCE.OUT times"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "top_flux": {
+     "absolute": 0.035,
+     "assumptions": [
+      "adaptive mode across all 7 cases at printed BALANCE.OUT times"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "w_volume_atm": {
+     "absolute": 0.015,
+     "assumptions": [
+      "adaptive mode across atmospheric boundary cases at printed BALANCE.OUT times"
+     ],
+     "cases": [
+      "hyst_cycle_i1",
+      "hyst_cycle_i2",
+      "hyst_cycle_i3_air",
+      "hyst_cycle_i3_noair"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    },
+    "w_volume_flux": {
+     "absolute": 0.1,
+     "assumptions": [
+      "adaptive mode across KodTop=-1 flux boundary cases at printed BALANCE.OUT times"
+     ],
+     "cases": [
+      "hyst_drain_i1",
+      "hyst_imbib_i1",
+      "hyst_imbib_i2"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    }
+   },
+   "nod_inf": {
+    "c": {
+     "absolute": 0.0009,
+     "assumptions": [
+      "adaptive mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "1/cm"
+    },
+    "flux": {
+     "absolute": 0.035,
+     "assumptions": [
+      "adaptive mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "head": {
+     "absolute": 5.5,
+     "assumptions": [
+      "adaptive mode across all 7 cases; pass rule: |rust - ref| <= max(absolute, relative * |ref|)"
+     ],
+     "relative": 0.23,
+     "rule": "max_abs_or_rel_ref",
+     "unit": "cm"
+    },
+    "k": {
+     "absolute": 0.22,
+     "assumptions": [
+      "adaptive mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "kappa_mismatches": {
+     "assumptions": [
+      "adaptive mode per-case total NOD_INF.OUT branch sign mismatches (<= 2 per case for iHyst=1,2; 0 for iHyst=3)"
+     ],
+     "kool_parker_max": 2,
+     "lenhard_max": 0,
+     "rule": "max_count"
+    },
+    "moisture": {
+     "absolute": 0.022,
+     "assumptions": [
+      "adaptive mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "cm3/cm3"
+    }
+   },
+   "norm_bal": {
+    "flux": {
+     "assumptions": [
+      "adaptive mode on KodTop=-1 flux boundary cases (UpperBoundary::Flux frozen BoundaryRow)"
+     ],
+     "cases": [
+      "hyst_drain_i1",
+      "hyst_imbib_i1",
+      "hyst_imbib_i2"
+     ],
+     "maximum": 0.15,
+     "rule": "max_le"
+    },
+    "i1_i2_atm": {
+     "assumptions": [
+      "adaptive mode on iHyst=1,2 atmospheric boundary cases"
+     ],
+     "cases": [
+      "hyst_cycle_i1",
+      "hyst_cycle_i2"
+     ],
+     "maximum": 1e-10,
+     "rule": "max_le"
+    },
+    "i3_air": {
+     "assumptions": [
+      "adaptive mode on hyst_cycle_i3_air (post-ponding SetBC reset transition)"
+     ],
+     "cases": [
+      "hyst_cycle_i3_air"
+     ],
+     "maximum": 0.05,
+     "rule": "max_le"
+    },
+    "i3_noair": {
+     "assumptions": [
+      "adaptive mode on hyst_cycle_i3_noair"
+     ],
+     "cases": [
+      "hyst_cycle_i3_noair"
+     ],
+     "maximum": 0.0001,
+     "rule": "max_le"
+    }
+   }
+  },
+  "picard_atm": {
+   "balance": {
+    "bot_flux": {
+     "absolute": 0.035,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 bound"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "top_flux": {
+     "absolute": 0.035,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 bound"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "w_volume": {
+     "absolute": 0.015,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 atm volume bound"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    }
+   },
+   "nod_inf": {
+    "c": {
+     "absolute": 0.00025,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 replay bound"
+     ],
+     "rule": "abs",
+     "unit": "1/cm"
+    },
+    "flux": {
+     "absolute": 0.035,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 bound"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "head": {
+     "absolute": 2.0,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 replay bound"
+     ],
+     "relative": 0.23,
+     "rule": "max_abs_or_rel_ref",
+     "unit": "cm"
+    },
+    "k": {
+     "absolute": 0.22,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 bound"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "kappa_mismatches": {
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 bound"
+     ],
+     "kool_parker_max": 2,
+     "lenhard_max": 0,
+     "rule": "max_count"
+    },
+    "moisture": {
+     "absolute": 0.022,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 bound"
+     ],
+     "rule": "abs",
+     "unit": "cm3/cm3"
+    }
+   },
+   "norm_bal": {
+    "assumptions": [
+     "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 atm norm_bal bound"
+    ],
+    "maximum": 1e-10,
+    "rule": "max_le"
+   },
+   "t_level": {
+    "h_top": {
+     "absolute": 2.0,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 replay bound"
+     ],
+     "relative": 0.23,
+     "rule": "max_abs_or_rel_ref",
+     "unit": "cm"
+    },
+    "v_bot": {
+     "absolute": 0.035,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 bound"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "v_top": {
+     "absolute": 0.035,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 bound"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "volume": {
+     "absolute": 0.015,
+     "assumptions": [
+      "picard-atm diagnostic replay on KodTop=-1 cases using Gate H-1 Option A1 atm volume bound"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    }
+   }
+  },
+  "replay": {
+   "balance": {
+    "bot_flux": {
+     "absolute": 0.035,
+     "assumptions": [
+      "replay mode across all 7 cases at printed BALANCE.OUT times"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "top_flux": {
+     "absolute": 0.035,
+     "assumptions": [
+      "replay mode across all 7 cases at printed BALANCE.OUT times"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "w_volume_atm": {
+     "absolute": 0.015,
+     "assumptions": [
+      "replay mode across atmospheric boundary cases at printed BALANCE.OUT times"
+     ],
+     "cases": [
+      "hyst_cycle_i1",
+      "hyst_cycle_i2",
+      "hyst_cycle_i3_air",
+      "hyst_cycle_i3_noair"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    },
+    "w_volume_flux": {
+     "absolute": 0.1,
+     "assumptions": [
+      "replay mode across KodTop=-1 flux boundary cases at printed BALANCE.OUT times"
+     ],
+     "cases": [
+      "hyst_drain_i1",
+      "hyst_imbib_i1",
+      "hyst_imbib_i2"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    }
+   },
+   "nod_inf": {
+    "c": {
+     "absolute": 0.00025,
+     "assumptions": [
+      "replay mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "1/cm"
+    },
+    "flux": {
+     "absolute": 0.035,
+     "assumptions": [
+      "replay mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "head": {
+     "absolute": 2.0,
+     "assumptions": [
+      "replay mode across all 7 cases; pass rule: |rust - ref| <= max(absolute, relative * |ref|)"
+     ],
+     "relative": 0.23,
+     "rule": "max_abs_or_rel_ref",
+     "unit": "cm"
+    },
+    "k": {
+     "absolute": 0.22,
+     "assumptions": [
+      "replay mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "kappa_mismatches": {
+     "assumptions": [
+      "replay mode per-case total NOD_INF.OUT branch sign mismatches (<= 2 per case for iHyst=1,2; 0 for iHyst=3)"
+     ],
+     "kool_parker_max": 2,
+     "lenhard_max": 0,
+     "rule": "max_count"
+    },
+    "moisture": {
+     "absolute": 0.022,
+     "assumptions": [
+      "replay mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "cm3/cm3"
+    }
+   },
+   "norm_bal": {
+    "flux": {
+     "assumptions": [
+      "replay mode on KodTop=-1 flux boundary cases (UpperBoundary::Flux frozen BoundaryRow)"
+     ],
+     "cases": [
+      "hyst_drain_i1",
+      "hyst_imbib_i1",
+      "hyst_imbib_i2"
+     ],
+     "maximum": 0.15,
+     "rule": "max_le"
+    },
+    "i1_i2_atm": {
+     "assumptions": [
+      "replay mode on iHyst=1,2 atmospheric boundary cases"
+     ],
+     "cases": [
+      "hyst_cycle_i1",
+      "hyst_cycle_i2"
+     ],
+     "maximum": 1e-10,
+     "rule": "max_le"
+    },
+    "i3_air": {
+     "assumptions": [
+      "replay mode on hyst_cycle_i3_air (post-ponding SetBC reset transition)"
+     ],
+     "cases": [
+      "hyst_cycle_i3_air"
+     ],
+     "maximum": 0.05,
+     "rule": "max_le"
+    },
+    "i3_noair": {
+     "assumptions": [
+      "replay mode on hyst_cycle_i3_noair"
+     ],
+     "cases": [
+      "hyst_cycle_i3_noair"
+     ],
+     "maximum": 0.0001,
+     "rule": "max_le"
+    }
+   },
+   "t_level": {
+    "h_top": {
+     "absolute": 2.0,
+     "assumptions": [
+      "replay mode across all 7 cases; pass rule: |rust - ref| <= max(absolute, relative * |ref|)"
+     ],
+     "relative": 0.23,
+     "rule": "max_abs_or_rel_ref",
+     "unit": "cm"
+    },
+    "v_bot": {
+     "absolute": 0.035,
+     "assumptions": [
+      "replay mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "v_top": {
+     "absolute": 0.035,
+     "assumptions": [
+      "replay mode across all 7 cases"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "volume_atm": {
+     "absolute": 0.015,
+     "assumptions": [
+      "replay mode across atmospheric boundary cases"
+     ],
+     "cases": [
+      "hyst_cycle_i1",
+      "hyst_cycle_i2",
+      "hyst_cycle_i3_air",
+      "hyst_cycle_i3_noair"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    },
+    "volume_flux": {
+     "absolute": 0.1,
+     "assumptions": [
+      "replay mode across KodTop=-1 flux boundary cases"
+     ],
+     "cases": [
+      "hyst_drain_i1",
+      "hyst_imbib_i1",
+      "hyst_imbib_i2"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    }
+   }
+  }
+ },
+ "picard_atm_cases": [
+  "hyst_drain_i1",
+  "hyst_imbib_i1",
+  "hyst_imbib_i2"
+ ],
+ "revision_note": "v1 (2026-12-11, task 35.8.1): freezes Gate H-1 Option A1 approved bounds verbatim from planning/master/M7_HYSTERESIS_MEASUREMENT.md across all 7 cases (iHyst=1,2,3) in replay, adaptive, and picard-atm modes.",
+ "schema_version": "hysteresis-criteria-v1"
+}

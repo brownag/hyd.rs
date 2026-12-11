@@ -1,11 +1,13 @@
-//! Structural checks, rollback invariants, and parity-measurement harness for
-//! M7 hysteresis (`iHyst = 1, 2, 3`, `iKappa = ±1`) against the seven pinned
-//! Fortran fixtures under `reference/hysteresis_fortran/`.
+//! Structural checks, rollback invariants, parity assertions, and measurement
+//! harness for M7 hysteresis (`iHyst = 1, 2, 3`, `iKappa = ±1`) against the
+//! seven pinned Fortran fixtures under `reference/hysteresis_fortran/`.
 //!
-//! Always-on tests assert fixture/executable provenance pins, solver execution
-//! across all seven cases, qualitative hysteretic physics (`iHyst = 1, 2, 3`),
-//! atomic rollback on step retries/failures, and typed cross-physics rejections.
-//! No parity bounds are asserted here (deferred to Gate H-1 / Task `35.8.1`).
+//! Always-on tests assert fixture/executable/criteria provenance pins, solver
+//! execution across all seven cases, qualitative hysteretic physics
+//! (`iHyst = 1, 2, 3`), atomic rollback on step retries/failures, typed
+//! cross-physics rejections, and Gate H-1 Option A1 parity bounds across
+//! `replay`, `adaptive`, and `picard-atm` modes
+//! (`reference/hysteresis_fortran/criteria.json`).
 //!
 //! Run the measurement harness to `.development/35.7.2/`:
 //!
@@ -37,6 +39,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const EXECUTABLE_SHA256: &str = "af18ed72dbb7aaed33b56afabda5e3ec7d9c74952c8cec48b355a3a1595a9343";
+const CRITERIA_SHA256: &str = "0c3566455acf247d53dd5fcef6ec76b704b5ca9f6416221e8c533b648d54610e";
+const CONTRACT_SHA256: &str = "ebba9d2663f55df4c5721662811a3ea55cece8b2b31f4fd9332034ce39344286";
 const TIME_EPS: f64 = 1.0e-11;
 const MINIMUM_PIVOT: f64 = 1.0e-12;
 
@@ -852,8 +856,14 @@ fn run_adaptive_cached(idx: usize) -> &'static Result<HysteresisRun, String> {
     ADAPTIVE[idx].get_or_init(|| run_hysteresis_case(CASES[idx], false))
 }
 
+fn run_picard_atm_cached(idx: usize) -> &'static Result<HysteresisRun, String> {
+    static PICARD_ATM: [OnceLock<Result<HysteresisRun, String>>; 3] =
+        [OnceLock::new(), OnceLock::new(), OnceLock::new()];
+    PICARD_ATM[idx].get_or_init(|| run_hysteresis_case_with_opt(CASES[idx], true, true))
+}
+
 // ----------------------------------------------------------------------------------------------
-// Always-on structural & rollback tests (no parity bounds asserted)
+// Always-on structural & rollback tests
 // ----------------------------------------------------------------------------------------------
 
 #[test]
@@ -1625,9 +1635,8 @@ fn measure_hysteresis_parity() {
 
     let mut picard_flux_diagnostics = Vec::new();
     for (idx, &spec) in CASES[..3].iter().enumerate() {
-        let _ = idx;
-        if let Ok(diag_run) = run_hysteresis_case_with_opt(spec, true, true) {
-            let v = measure_single_run(spec, &diag_run);
+        if let Ok(diag_run) = run_picard_atm_cached(idx) {
+            let v = measure_single_run(spec, diag_run);
             let nod = &v["nod_inf"];
             let d_line = format!(
                 "{:<18} {:<8} steps={:>3} retries={:>2} wall={:.4}s | head_abs={:.4e} (rel={:.4e}) | theta_abs={:.4e} | k_abs={:.4e} (rel={:.4e}) | c_abs={:.4e} | flux_abs={:.4e} | kappa_bad={}/{} | norm_bal={:.2e}",
@@ -1666,4 +1675,492 @@ fn measure_hysteresis_parity() {
     .expect("write measurement.json");
     fs::write(out_dir.join("measurement.txt"), lines.join("\n") + "\n")
         .expect("write measurement.txt");
+}
+
+// ----------------------------------------------------------------------------------------------
+// Asserting parity tests (bounds read from criteria.json, never hard-coded here)
+// ----------------------------------------------------------------------------------------------
+
+fn load_criteria() -> &'static Value {
+    static CRITERIA: OnceLock<Value> = OnceLock::new();
+    CRITERIA.get_or_init(|| {
+        let path = ref_dir().join("criteria.json");
+        assert_eq!(
+            sha256_hex(&path),
+            CRITERIA_SHA256,
+            "reference/hysteresis_fortran/criteria.json SHA-256 differs from pinned value"
+        );
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["schema_version"], "hysteresis-criteria-v1");
+        assert_eq!(value["executable_sha256"], EXECUTABLE_SHA256);
+        assert_eq!(value["contract_sha256"], CONTRACT_SHA256);
+        value
+    })
+}
+
+fn criteria_abs(rule: &Value, label: &str) -> f64 {
+    assert_eq!(rule["rule"], "abs", "{label}.rule");
+    let abs = rule["absolute"].as_f64().expect("criteria absolute");
+    assert!(abs.is_finite() && abs >= 0.0, "{label}.absolute");
+    abs
+}
+
+fn criteria_abs_or_rel(rule: &Value, expected_rule: &str, label: &str) -> (f64, f64) {
+    assert_eq!(rule["rule"], expected_rule, "{label}.rule");
+    let abs = rule["absolute"].as_f64().expect("criteria absolute");
+    let rel = rule["relative"].as_f64().expect("criteria relative");
+    assert!(abs.is_finite() && abs >= 0.0, "{label}.absolute");
+    assert!(rel.is_finite() && rel >= 0.0, "{label}.relative");
+    (abs, rel)
+}
+
+fn criteria_max_le(rule: &Value, label: &str) -> f64 {
+    assert_eq!(rule["rule"], "max_le", "{label}.rule");
+    let max_val = rule["maximum"].as_f64().expect("criteria maximum");
+    assert!(max_val.is_finite() && max_val >= 0.0, "{label}.maximum");
+    max_val
+}
+
+fn criteria_cases_vec<'a>(rule: &'a Value, label: &str) -> Vec<&'a str> {
+    rule["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{label}.cases"))
+        .iter()
+        .map(|v| v.as_str().unwrap_or_else(|| panic!("{label}.cases item")))
+        .collect()
+}
+
+fn assert_nod_inf_cases(
+    mode_name: &str,
+    case_indices: &[usize],
+    runner: fn(usize) -> &'static Result<HysteresisRun, String>,
+) {
+    let crit = load_criteria();
+    let rules = &crit["modes"][mode_name]["nod_inf"];
+    assert!(rules.is_object(), "missing modes.{mode_name}.nod_inf");
+
+    let (head_abs, head_rel) = criteria_abs_or_rel(
+        &rules["head"],
+        "max_abs_or_rel_ref",
+        &format!("{mode_name}.nod_inf.head"),
+    );
+    let moist_bound = criteria_abs(&rules["moisture"], &format!("{mode_name}.nod_inf.moisture"));
+    let k_bound = criteria_abs(&rules["k"], &format!("{mode_name}.nod_inf.k"));
+    let c_bound = criteria_abs(&rules["c"], &format!("{mode_name}.nod_inf.c"));
+    let flux_bound = criteria_abs(&rules["flux"], &format!("{mode_name}.nod_inf.flux"));
+
+    let kappa_rule = &rules["kappa_mismatches"];
+    assert_eq!(
+        kappa_rule["rule"], "max_count",
+        "{mode_name}.nod_inf.kappa_mismatches.rule"
+    );
+    let kp_kappa_max = kappa_rule["kool_parker_max"]
+        .as_u64()
+        .expect("kool_parker_max") as usize;
+    let len_kappa_max = kappa_rule["lenhard_max"].as_u64().expect("lenhard_max") as usize;
+
+    for &idx in case_indices {
+        let spec = CASES[idx];
+        let fixture = load_fixture(spec);
+        let run = runner(idx).as_ref().unwrap();
+        let depths = vec_f64(&fixture["node_depths"]);
+        let ref_head = matrix_f64(&fixture["head"]);
+        let ref_moisture = matrix_f64(&fixture["moisture"]);
+        let ref_k = matrix_f64(&fixture["k"]);
+        let ref_c = matrix_f64(&fixture["c"]);
+        let ref_flux = matrix_f64(&fixture["flux"]);
+        let ref_kappa = matrix_i8(&fixture["kappa"]);
+
+        assert_eq!(run.node_blocks.len(), ref_head.len(), "{}", spec.id);
+        let mut kappa_mismatches = 0usize;
+        for (ti, block) in run.node_blocks.iter().enumerate() {
+            for ni in 0..depths.len() {
+                let d = depths[ni];
+                let h_r = block.head[ni];
+                let h_f = ref_head[ti][ni];
+                let h_b = head_abs.max(head_rel * h_f.abs());
+                assert!(
+                    h_r.is_finite() && (h_r - h_f).abs() <= h_b,
+                    "{} [{mode_name}] head t={} z={d}: rust={h_r} ref={h_f} diff={} > {h_b}",
+                    spec.id,
+                    block.time,
+                    (h_r - h_f).abs()
+                );
+
+                for (fname, r_val, f_val, bound) in [
+                    (
+                        "moisture",
+                        block.moisture[ni],
+                        ref_moisture[ti][ni],
+                        moist_bound,
+                    ),
+                    ("k", block.k[ni], ref_k[ti][ni], k_bound),
+                    ("c", block.c[ni], ref_c[ti][ni], c_bound),
+                    ("flux", block.flux[ni], ref_flux[ti][ni], flux_bound),
+                ] {
+                    let diff = (r_val - f_val).abs();
+                    assert!(
+                        r_val.is_finite() && diff <= bound,
+                        "{} [{mode_name}] {fname} t={} z={d}: rust={r_val} ref={f_val} diff={diff} > {bound}",
+                        spec.id,
+                        block.time
+                    );
+                }
+
+                if block.kappa[ni] != ref_kappa[ti][ni] {
+                    kappa_mismatches += 1;
+                }
+            }
+        }
+        let max_kappa = if spec.i_hyst == 3 {
+            len_kappa_max
+        } else {
+            kp_kappa_max
+        };
+        assert!(
+            kappa_mismatches <= max_kappa,
+            "{} [{mode_name}] kappa mismatches={kappa_mismatches} > {max_kappa}",
+            spec.id
+        );
+    }
+}
+
+fn assert_balance_cases(
+    mode_name: &str,
+    case_indices: &[usize],
+    runner: fn(usize) -> &'static Result<HysteresisRun, String>,
+    single_w_vol_rule: bool,
+) {
+    let crit = load_criteria();
+    let rules = &crit["modes"][mode_name]["balance"];
+    assert!(rules.is_object(), "missing modes.{mode_name}.balance");
+
+    let top_bound = criteria_abs(&rules["top_flux"], &format!("{mode_name}.balance.top_flux"));
+    let bot_bound = criteria_abs(&rules["bot_flux"], &format!("{mode_name}.balance.bot_flux"));
+
+    let (w_vol_single, w_vol_flux, flux_cases, w_vol_atm, atm_cases) = if single_w_vol_rule {
+        (
+            Some(criteria_abs(
+                &rules["w_volume"],
+                &format!("{mode_name}.balance.w_volume"),
+            )),
+            0.0,
+            Vec::new(),
+            0.0,
+            Vec::new(),
+        )
+    } else {
+        (
+            None,
+            criteria_abs(
+                &rules["w_volume_flux"],
+                &format!("{mode_name}.balance.w_volume_flux"),
+            ),
+            criteria_cases_vec(
+                &rules["w_volume_flux"],
+                &format!("{mode_name}.balance.w_volume_flux"),
+            ),
+            criteria_abs(
+                &rules["w_volume_atm"],
+                &format!("{mode_name}.balance.w_volume_atm"),
+            ),
+            criteria_cases_vec(
+                &rules["w_volume_atm"],
+                &format!("{mode_name}.balance.w_volume_atm"),
+            ),
+        )
+    };
+
+    for &idx in case_indices {
+        let spec = CASES[idx];
+        let fixture = load_fixture(spec);
+        let run = runner(idx).as_ref().unwrap();
+        let depths = vec_f64(&fixture["node_depths"]);
+        let x_rev: Vec<f64> = depths.iter().copied().rev().collect();
+        let bal_rows = fixture["balance_rows"].as_array().unwrap();
+        assert_eq!(run.node_blocks.len(), bal_rows.len(), "{}", spec.id);
+
+        let w_vol_bound = if let Some(b) = w_vol_single {
+            b
+        } else if flux_cases.contains(&spec.id) {
+            w_vol_flux
+        } else if atm_cases.contains(&spec.id) {
+            w_vol_atm
+        } else {
+            panic!(
+                "{} missing from {mode_name}.balance w_volume case lists",
+                spec.id
+            );
+        };
+
+        for (ti, block) in run.node_blocks.iter().enumerate() {
+            let brow = &bal_rows[ti];
+            let btime = brow["time"].as_f64().unwrap();
+            assert!((btime - block.time).abs() <= 1.0e-6);
+            let th_rev: Vec<f64> = block.moisture.iter().copied().rev().collect();
+            let w_vol = integrate_moisture_volume(&x_rev, &th_rev);
+
+            for (fname, r_val, f_val, bound) in [
+                (
+                    "w_volume",
+                    w_vol,
+                    brow["w_volume"].as_f64().unwrap(),
+                    w_vol_bound,
+                ),
+                (
+                    "top_flux",
+                    block.flux[0],
+                    brow["top_flux"].as_f64().unwrap(),
+                    top_bound,
+                ),
+                (
+                    "bot_flux",
+                    *block.flux.last().unwrap(),
+                    brow["bot_flux"].as_f64().unwrap(),
+                    bot_bound,
+                ),
+            ] {
+                let diff = (r_val - f_val).abs();
+                assert!(
+                    r_val.is_finite() && diff <= bound,
+                    "{} [{mode_name}] balance.{fname} t={btime}: rust={r_val} ref={f_val} diff={diff} > {bound}",
+                    spec.id
+                );
+            }
+        }
+    }
+}
+
+fn assert_t_level_cases(
+    mode_name: &str,
+    case_indices: &[usize],
+    runner: fn(usize) -> &'static Result<HysteresisRun, String>,
+    single_vol_rule: bool,
+) {
+    let crit = load_criteria();
+    let rules = &crit["modes"][mode_name]["t_level"];
+    assert!(rules.is_object(), "missing modes.{mode_name}.t_level");
+
+    let (h_top_abs, h_top_rel) = criteria_abs_or_rel(
+        &rules["h_top"],
+        "max_abs_or_rel_ref",
+        &format!("{mode_name}.t_level.h_top"),
+    );
+    let v_top_bound = criteria_abs(&rules["v_top"], &format!("{mode_name}.t_level.v_top"));
+    let v_bot_bound = criteria_abs(&rules["v_bot"], &format!("{mode_name}.t_level.v_bot"));
+
+    let (vol_single, vol_flux, flux_cases, vol_atm, atm_cases) = if single_vol_rule {
+        (
+            Some(criteria_abs(
+                &rules["volume"],
+                &format!("{mode_name}.t_level.volume"),
+            )),
+            0.0,
+            Vec::new(),
+            0.0,
+            Vec::new(),
+        )
+    } else {
+        (
+            None,
+            criteria_abs(
+                &rules["volume_flux"],
+                &format!("{mode_name}.t_level.volume_flux"),
+            ),
+            criteria_cases_vec(
+                &rules["volume_flux"],
+                &format!("{mode_name}.t_level.volume_flux"),
+            ),
+            criteria_abs(
+                &rules["volume_atm"],
+                &format!("{mode_name}.t_level.volume_atm"),
+            ),
+            criteria_cases_vec(
+                &rules["volume_atm"],
+                &format!("{mode_name}.t_level.volume_atm"),
+            ),
+        )
+    };
+
+    for &idx in case_indices {
+        let spec = CASES[idx];
+        let fixture = load_fixture(spec);
+        let run = runner(idx).as_ref().unwrap();
+        let tl_rows = fixture["t_level_rows"].as_array().unwrap();
+        let ri_rows = fixture["run_inf_rows"].as_array().unwrap();
+        assert_eq!(run.steps.len(), tl_rows.len(), "{}", spec.id);
+
+        let vol_bound = if let Some(b) = vol_single {
+            b
+        } else if flux_cases.contains(&spec.id) {
+            vol_flux
+        } else if atm_cases.contains(&spec.id) {
+            vol_atm
+        } else {
+            panic!(
+                "{} missing from {mode_name}.t_level volume case lists",
+                spec.id
+            );
+        };
+
+        for (si, step) in run.steps.iter().enumerate() {
+            let tl = &tl_rows[si];
+            let t_ref = ri_rows[si]["time"].as_f64().unwrap();
+
+            let h_f = tl["h_top"].as_f64().unwrap();
+            let h_b = h_top_abs.max(h_top_rel * h_f.abs());
+            assert!(
+                step.h_top.is_finite() && (step.h_top - h_f).abs() <= h_b,
+                "{} [{mode_name}] t_level.h_top step {} (t={t_ref}): rust={} ref={h_f} diff={} > {h_b}",
+                spec.id,
+                si + 1,
+                step.h_top,
+                (step.h_top - h_f).abs()
+            );
+
+            for (fname, r_val, f_val, bound) in [
+                (
+                    "v_top",
+                    step.v_top,
+                    tl["v_top"].as_f64().unwrap(),
+                    v_top_bound,
+                ),
+                (
+                    "v_bot",
+                    step.v_bot,
+                    tl["v_bot"].as_f64().unwrap(),
+                    v_bot_bound,
+                ),
+                (
+                    "volume",
+                    step.volume,
+                    tl["volume"].as_f64().unwrap(),
+                    vol_bound,
+                ),
+            ] {
+                let diff = (r_val - f_val).abs();
+                assert!(
+                    r_val.is_finite() && diff <= bound,
+                    "{} [{mode_name}] t_level.{fname} step {} (t={t_ref}): rust={r_val} ref={f_val} diff={diff} > {bound}",
+                    spec.id,
+                    si + 1
+                );
+            }
+        }
+    }
+}
+
+fn assert_norm_bal_all_cases(
+    mode_name: &str,
+    runner: fn(usize) -> &'static Result<HysteresisRun, String>,
+) {
+    let crit = load_criteria();
+    let rules = &crit["modes"][mode_name]["norm_bal"];
+    assert!(rules.is_object(), "missing modes.{mode_name}.norm_bal");
+
+    let buckets: Vec<(Vec<&str>, f64)> = ["flux", "i3_air", "i3_noair", "i1_i2_atm"]
+        .into_iter()
+        .map(|key| {
+            let entry = &rules[key];
+            (
+                criteria_cases_vec(entry, &format!("{mode_name}.norm_bal.{key}")),
+                criteria_max_le(entry, &format!("{mode_name}.norm_bal.{key}")),
+            )
+        })
+        .collect();
+
+    for (idx, &spec) in CASES.iter().enumerate() {
+        let run = runner(idx).as_ref().unwrap();
+        let bound = buckets
+            .iter()
+            .find(|(cases, _)| cases.contains(&spec.id))
+            .map(|(_, b)| *b)
+            .unwrap_or_else(|| panic!("{} missing from {mode_name}.norm_bal buckets", spec.id));
+        let max_res = run
+            .steps
+            .iter()
+            .map(|s| s.normalized_residual)
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_res.is_finite() && max_res <= bound,
+            "{} [{mode_name}] max normalized_residual={max_res} > {bound}",
+            spec.id
+        );
+    }
+}
+
+#[test]
+fn criteria_pin_and_metadata_match_contract() {
+    let crit = load_criteria();
+    let cases = crit["cases"].as_array().expect("criteria cases array");
+    assert_eq!(cases.len(), CASES.len());
+    for (expected, actual) in CASES.iter().zip(cases) {
+        assert_eq!(actual.as_str(), Some(expected.id));
+    }
+    let picard_cases = crit["picard_atm_cases"]
+        .as_array()
+        .expect("picard_atm_cases array");
+    assert_eq!(picard_cases.len(), 3);
+    for (expected, actual) in CASES[..3].iter().zip(picard_cases) {
+        assert_eq!(actual.as_str(), Some(expected.id));
+    }
+    let contract_path = repo_root().join(crit["contract_path"].as_str().expect("contract_path"));
+    assert_eq!(sha256_hex(&contract_path), CONTRACT_SHA256);
+}
+
+#[test]
+fn replay_nod_inf_parity_passes_criteria() {
+    let all: Vec<usize> = (0..CASES.len()).collect();
+    assert_nod_inf_cases("replay", &all, run_replay_cached);
+}
+
+#[test]
+fn adaptive_nod_inf_parity_passes_criteria() {
+    let all: Vec<usize> = (0..CASES.len()).collect();
+    assert_nod_inf_cases("adaptive", &all, run_adaptive_cached);
+}
+
+#[test]
+fn replay_and_adaptive_balance_parity_passes_criteria() {
+    let all: Vec<usize> = (0..CASES.len()).collect();
+    assert_balance_cases("replay", &all, run_replay_cached, false);
+    assert_balance_cases("adaptive", &all, run_adaptive_cached, false);
+}
+
+#[test]
+fn replay_t_level_parity_passes_criteria() {
+    let all: Vec<usize> = (0..CASES.len()).collect();
+    assert_t_level_cases("replay", &all, run_replay_cached, false);
+}
+
+#[test]
+fn replay_and_adaptive_norm_bal_passes_criteria() {
+    assert_norm_bal_all_cases("replay", run_replay_cached);
+    assert_norm_bal_all_cases("adaptive", run_adaptive_cached);
+}
+
+#[test]
+fn picard_atm_diagnostic_parity_passes_criteria() {
+    let crit = load_criteria();
+    let norm_bound = criteria_max_le(
+        &crit["modes"]["picard_atm"]["norm_bal"],
+        "picard_atm.norm_bal",
+    );
+    let indices = [0usize, 1, 2];
+    assert_nod_inf_cases("picard_atm", &indices, run_picard_atm_cached);
+    assert_balance_cases("picard_atm", &indices, run_picard_atm_cached, true);
+    assert_t_level_cases("picard_atm", &indices, run_picard_atm_cached, true);
+    for idx in indices {
+        let run = run_picard_atm_cached(idx).as_ref().unwrap();
+        let max_res = run
+            .steps
+            .iter()
+            .map(|s| s.normalized_residual)
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_res.is_finite() && max_res <= norm_bound,
+            "{} [picard_atm] max normalized_residual={max_res} > {norm_bound}",
+            CASES[idx].id
+        );
+    }
 }
