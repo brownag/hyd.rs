@@ -16,6 +16,8 @@ owned values. A rejected time step rolls back without side effects.
 |---|---|---|
 | Hydraulics | van Genuchten–Mualem retention and conductivity, analytic or tabulated; layered 1-D meshes | [Water acceptance](planning/master/PHASE_4_WATER_ACCEPTANCE_EVIDENCE.md) |
 | Water flow | Richards equation with Picard iteration, adaptive time steps and water balance. Atmospheric upper boundary with ponding and head/flux switching. Fixed-head, prescribed-flux and free-drainage lower boundaries. Feddes root uptake | [Water acceptance](planning/master/PHASE_4_WATER_ACCEPTANCE_EVIDENCE.md) |
+| Hysteresis | Water-only Kool–Parker (`iHyst = 1, 2`) and Lenhard (`iHyst = 3`) retention and conductivity hysteresis with atomic reversal-state rollback | [Hysteresis contract](planning/master/M7_HYSTERESIS_CONTRACT.md), [ADR 0025](docs/decisions/0025-water-only-hysteresis-with-rollback-safe-reversal-state.md) |
+| Dual porosity | Water-only mobile/immobile storage and transfer (`iDualPor = 1, 2`) with atomic immobile rollback and total-system balance | [Dual-porosity acceptance](planning/master/M8_DUAL_POROSITY_ACCEPTANCE.md), [ADR 0026](docs/decisions/0026-water-only-dual-porosity-with-immobile-storage-rollback.md) |
 | Solute transport | Advection–dispersion, sequential reaction chains, equilibrium and kinetic sorption, per-species mass accounting; driven by accepted water states | [Solute evidence](planning/master/PHASE_5_SOLUTE_EVIDENCE.md) |
 | Heat transport | Conduction and convection coupled one way to the accepted water step; default and Campbell conductivity | [Heat acceptance](planning/master/M6_HEAT_ACCEPTANCE.md) |
 | Vapor flow | Isothermal and thermal vapor flux coupled to water and heat, with supported boundary pairs | [Vapor coverage](planning/master/M6_VAPOR_COVERAGE.md) |
@@ -23,9 +25,10 @@ owned values. A rejected time step rolls back without side effects.
 | Legacy decks & CLI | Filesystem-free `&str` parsers (`hydrus_core::deck`) and zero-dependency [`hydrus-cli`](crates/hydrus-cli) runner for supported M4 water and M6 heat/vapor/met/energy-balance case directories, emitting deterministic JSON summaries and optional text tables | [M10 deck & CLI acceptance](planning/master/M10_DECK_CLI_ACCEPTANCE.md) |
 
 Unsupported options are rejected with an error, never silently ignored. Not yet
-implemented: hysteresis, dual porosity, hydraulic models other than van
-Genuchten, and CLI execution of solute (`lChem=t`) decks or full legacy HYDRUS
-output file generation.
+implemented: hydraulic models other than van Genuchten (including Durner bimodal
+and dual-permeability), cross-physics hysteresis or dual porosity, and CLI
+execution of solute (`lChem=t`) decks or full legacy HYDRUS output file
+generation.
 See [goals](planning/GOALS.md) and the [roadmap](planning/master/ROADMAP_AND_RISKS.md).
 
 ## Getting started
