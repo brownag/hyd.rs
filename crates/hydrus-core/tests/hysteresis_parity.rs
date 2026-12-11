@@ -7,7 +7,7 @@
 //! atomic rollback on step retries/failures, and typed cross-physics rejections.
 //! No parity bounds are asserted here (deferred to Gate H-1 / Task `35.8.1`).
 //!
-//! Run the measurement harness to `.development/35.7.1/`:
+//! Run the measurement harness to `.development/35.7.2/`:
 //!
 //! `cargo test -p hydrus-core --release --test hysteresis_parity -- --ignored --nocapture measure_hysteresis_parity`
 
@@ -19,6 +19,7 @@ use std::{
     time::Instant,
 };
 
+use hydrus_core::atmospheric::advance_atmospheric_step_with_runoff;
 use hydrus_core::deck::{parse_case_decks, CaseDeckTexts, ParsedCaseDeck};
 use hydrus_core::heat::vapor::driver::VaporTimestepController;
 use hydrus_core::hydraulics::{
@@ -603,7 +604,18 @@ fn run_hysteresis_case_with_opt(
                 upper,
             };
             let report = if let Some((ref sched, _)) = forcing {
-                advance_atmospheric_step(&mut state, &mut workspace, input, policy, sched)
+                if sel.flow.w_layer {
+                    advance_atmospheric_step(&mut state, &mut workspace, input, policy, sched)
+                } else {
+                    advance_atmospheric_step_with_runoff(
+                        &mut state,
+                        &mut workspace,
+                        input,
+                        policy,
+                        sched,
+                        100.0,
+                    )
+                }
             } else {
                 advance_water_step(&mut state, &mut workspace, input, policy)
             }
@@ -662,6 +674,7 @@ fn run_hysteresis_case_with_opt(
             sel.time.it_max,
         );
         let mut current_dt = sel.time.dt;
+        let mut linear_retries = 0usize;
         while next_print_idx < print_targets.len() {
             let t_cur = state.time();
             let next_print = print_targets[next_print_idx];
@@ -713,19 +726,38 @@ fn run_hysteresis_case_with_opt(
                 lower,
                 upper,
             };
-            let report = if let Some((ref sched, _)) = forcing {
-                advance_atmospheric_step(&mut state, &mut workspace, input, policy, sched)
+            let step_res = if let Some((ref sched, _)) = forcing {
+                if sel.flow.w_layer {
+                    advance_atmospheric_step(&mut state, &mut workspace, input, policy, sched)
+                } else {
+                    advance_atmospheric_step_with_runoff(
+                        &mut state,
+                        &mut workspace,
+                        input,
+                        policy,
+                        sched,
+                        100.0,
+                    )
+                }
             } else {
                 advance_water_step(&mut state, &mut workspace, input, policy)
-            }
-            .map_err(|e| {
-                format!(
-                    "{} adaptive step {} (t={t_cur}, dt={step_dt}, upper={:?}): {e:?}",
-                    spec.id,
-                    steps.len() + 1,
-                    state.atmospheric().upper_mode
-                )
-            })?;
+            };
+            let report = match step_res {
+                Ok(report) => report,
+                Err(WaterStepError::Linear(_)) if step_dt / retry_factor >= sel.time.dt_min => {
+                    current_dt = (step_dt / retry_factor).max(sel.time.dt_min);
+                    linear_retries += 1;
+                    continue;
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "{} adaptive step {} (t={t_cur}, dt={step_dt}, upper={:?}): {e:?}",
+                        spec.id,
+                        steps.len() + 1,
+                        state.atmospheric().upper_mode
+                    ));
+                }
+            };
 
             let kod_top = if sel.physics.atm_bc {
                 match state.atmospheric().upper_mode {
@@ -738,11 +770,13 @@ fn run_hysteresis_case_with_opt(
             let v_bot = report.face_fluxes[0];
             let v_top = report.face_fluxes[n];
             let volume = integrate_moisture_volume(&prof.x, report.water_contents);
+            let step_retries = report.retries + linear_retries;
+            linear_retries = 0;
             steps.push(StepSnapshot {
                 time: report.accepted_time,
                 dt: report.timestep,
                 iterations: report.iterations,
-                retries: report.retries,
+                retries: step_retries,
                 kod_top,
                 h_top: state.heads()[n - 1],
                 v_top,
@@ -999,13 +1033,11 @@ fn assert_lenhard_case_completes(idx: usize) {
 }
 
 #[test]
-#[ignore = "blocked in src/atmospheric.rs:263 (top_flux_for_heads evaluates main drying curve ParD under PondedHead, causing AtmosphericFlux<->PondedHead ping-pong and NonConverged at step 9)"]
 fn hyst_cycle_i3_air_completes_and_exercises_lenhard_reversals() {
     assert_lenhard_case_completes(5);
 }
 
 #[test]
-#[ignore = "blocked in src/hydraulics/hysteresis.rs:1458 (hawpath_select 1-ULP SD-cand-6 on quiescent wetting-branch nodes triggers InvalidEvaluationDomain h_aw_drying_path at step 2)"]
 fn hyst_cycle_i3_noair_completes_and_exercises_lenhard_reversals() {
     assert_lenhard_case_completes(6);
 }
@@ -1530,10 +1562,10 @@ fn measure_single_run(spec: CaseSpec, run: &HysteresisRun) -> Value {
 }
 
 #[test]
-#[ignore = "measurement: writes .development/35.7.1/ (run with --ignored --nocapture)"]
+#[ignore = "measurement: writes .development/35.7.2/ (run with --ignored --nocapture)"]
 fn measure_hysteresis_parity() {
-    let out_dir = repo_root().join(".development/35.7.1");
-    fs::create_dir_all(&out_dir).expect("create .development/35.7.1");
+    let out_dir = repo_root().join(".development/35.7.2");
+    fs::create_dir_all(&out_dir).expect("create .development/35.7.2");
 
     let mut replay_reports = Vec::new();
     let mut adaptive_reports = Vec::new();

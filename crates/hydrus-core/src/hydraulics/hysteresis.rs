@@ -1348,8 +1348,34 @@ fn hawpath_select(
             }
         }
 
+        // When `commit_lenhard_node` leaves `node.rhsw[ipsw]` unchanged because `asw`
+        // rounded identically under ~1-ULP head noise, `phsw = -h_old` can sit slightly
+        // past `node.rhsw[ipsw]`. Clamp reversal checks to the recorded frontier so
+        // quiescent nodes stay on their active branch instead of reversing into an
+        // empty scanning interval (`SD-cand-6`).
+        let ipsw_idx = *ipsw1 as usize;
+        let phsw_eff = if *mpsw1 == 3 && (1..LENHARD_IPATH).contains(&ipsw_idx) {
+            let frontier = node.rhsw[ipsw_idx];
+            let ulp_tol = 1.0e-10 * (1.0 + frontier.abs());
+            let wet_drift = *jjjh == 1
+                && node.rasw[ipsw_idx] > 0.0
+                && frontier > phsw
+                && frontier - phsw <= ulp_tol;
+            let dry_drift = *jjjh == 0
+                && node.rasw[ipsw_idx] < 1.0
+                && phsw > frontier
+                && phsw - frontier <= ulp_tol;
+            if wet_drift || dry_drift {
+                frontier
+            } else {
+                phsw
+            }
+        } else {
+            phsw
+        };
+
         // Label 110: Wetting scanning paths (`HYSTER.FOR:329-376`).
-        let wetting_entry = (((haw < phsw && *jjjh == 0) || (haw <= phsw && *jjjh == 1))
+        let wetting_entry = (((haw < phsw_eff && *jjjh == 0) || (haw <= phsw_eff && *jjjh == 1))
             && *mpsw1 == 3)
             || (*mpsw1 == 1)
             || (*jjjh == 1 && haw == 0.0);
@@ -1407,7 +1433,7 @@ fn hawpath_select(
         }
 
         // Drying scanning paths (`HYSTER.FOR:380-428`).
-        let drying_entry = (((haw > phsw && *jjjh == 1) || (haw >= phsw && *jjjh == 0))
+        let drying_entry = (((haw > phsw_eff && *jjjh == 1) || (haw >= phsw_eff && *jjjh == 0))
             && *mpsw1 == 3)
             || (*mpsw1 == 0);
 
@@ -2288,6 +2314,33 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn lenhard_quiescent_wetting_ulp_noise_stays_on_wetting_path() {
+        let drying = VanGenuchtenParameters::new(0.08, 0.43, 0.025, 1.8, 1.5).unwrap();
+        let params = HystereticVanGenuchtenParameters::new(drying, 0.43, 0.05, 1.5).unwrap();
+        let mut node = hyster_ini_node(InitialBranch::Wetting);
+        commit_lenhard_node(&params, &mut node, -200.0, -200.0).unwrap();
+        assert_eq!(node.ipsw, 2);
+        assert_eq!(node.jjh, 1);
+        assert_eq!(node.rhsw[2], 200.0);
+
+        // Simulate 1-4 ULP drift of `h_old` where `asw` rounds identically so `rhsw[2]` stays 200.0,
+        // followed by `h_new` 1 ULP drier than `h_old` (`phsw < haw <= rhsw[2]`).
+        let h_old_drift = f64::from_bits((-200.0_f64).to_bits() - 4);
+        let h_new_ulp = f64::from_bits((-200.0_f64).to_bits() - 3);
+        let eval = evaluate_lenhard_node(&params, &node, h_new_ulp, h_old_drift).unwrap();
+        assert_eq!(eval.ipsw1, 2);
+        assert_eq!(eval.jjjh, 1);
+        assert_eq!(eval.kappa, 1);
+        assert!(eval.evaluation.theta.is_finite());
+
+        // Moving past the recorded reversal point (`haw > rhsw[2]`) still reverses to drying path 3.
+        let h_new_past = f64::from_bits((-200.0_f64).to_bits() + 1);
+        let rev = evaluate_lenhard_node(&params, &node, h_new_past, h_old_drift).unwrap();
+        assert_eq!(rev.ipsw1, 3);
+        assert_eq!(rev.jjjh, 0);
     }
 
     #[test]
