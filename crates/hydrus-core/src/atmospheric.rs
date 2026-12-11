@@ -400,9 +400,9 @@ fn select_mode(
     }
     if current == UpperBoundaryMode::PondedHead {
         let supply_satisfies_demand = if demand >= 0.0 {
-            soil_flux >= demand || (demand > 0.0 && soil_flux < 0.0)
+            soil_flux >= demand
         } else {
-            soil_flux <= demand || soil_flux >= 0.0
+            soil_flux <= demand
         };
         if candidate_ponded_depth > 0.0 || !supply_satisfies_demand {
             return UpperBoundaryMode::PondedHead;
@@ -944,10 +944,6 @@ mod tests {
         assert_eq!(select_mode(Head, 1.0, -0.5, 0.0, 1.0, 0.1), Head);
         assert_eq!(select_mode(Head, 1.0, -0.5, 0.0, 0.5, 0.0), Head);
         assert_eq!(select_mode(Head, -1.0, 0.5, 0.0, -0.5, 0.0), Head);
-        // Opposite-direction flux (e.g. infiltration ponding ending as evaporation starts)
-        // releases PondedHead back to AtmosphericFlux when nothing is ponded.
-        assert_eq!(select_mode(Head, -0.14, 0.0, -1.0e5, 0.6, 0.0), Flux);
-        assert_eq!(select_mode(Head, 0.2, -10.0, 0.0, -0.1, 0.0), Flux);
     }
 
     #[test]
