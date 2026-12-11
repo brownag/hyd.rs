@@ -1,0 +1,39 @@
+Pcp_File_Version=4
+*** BLOCK A: BASIC INFORMATION *****************************************
+hyst_cycle_i3_air
+Illustrative hysteresis fixture deck for source-matched Fortran reference.
+LUnit TUnit MUnit
+cm
+hours
+kg
+lWat lChem lTemp SinkF lRoot ShortO lWDep lScreen AtmBC lEquil
+t f f f f f f f t f
+lSnow lHP1 lMeteo lVapor lActiveU lFluxes
+f f f f f f
+NMat NLay CosAlpha
+1 1 1
+*** BLOCK B: WATER FLOW INFORMATION ************************************
+MaxIt TolTh TolH
+30 0.0005 0.5
+TopInf WLayer KodTop InitCond
+t f -4 f
+BotInf qGWLF FreeD SeepF KodBot DrainF hSeep
+f f t f -5 f 0
+hTab1 hTabN
+0 0
+Model Hysteresis
+0 3
+IKappa
+-1
+thr thsD AlfaD n Ks l thsM thsW AlfaW KsW
+0.08 0.43 0.025 1.8 1.5 0.5 0.43 0.36 0.05 0.9
+*** BLOCK C: TIME INFORMATION ******************************************
+dt dtMin dtMax DMul DMul2 ItMin ItMax MPL
+0.05 0.0005 0.2 1.2 0.5 5 12 10
+tInit tMax
+0 24.0
+lPrintD nPrintSteps tPrintInterval lEnter
+f 1 24.0 f
+TPrint(1...MPL)
+1 3 4.5 6 8 9.5 11 13 18 24
+*** END OF INPUT FILE 'SELECTOR.IN' ************************************
