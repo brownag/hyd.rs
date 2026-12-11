@@ -38,8 +38,8 @@ Branch: `feat/plan-35` (cut from `main` at `f8f44a7`, D-6). Optional PR checkpoi
 | 9 | 35.9.1 | G35 | done | `5087b7a`, `9f078a1` |
 | 9 | 35.9.2 | G35 | done | `ba225ab`, `755c3c8` |
 | 10 | 35.10.1 | G35 | done | `4937e73`, `1547a29` |
-| 11 | 35.11.1 | G35 | in_progress | |
-| gate | DP-1 | G35 | pending | |
+| 11 | 35.11.1 | G35 | done | `063ae92`, `c0c5af5` |
+| gate | DP-1 | G35 | awaiting-approval | |
 | 12 | 35.12.1 | G35 | blocked (Gate DP-1) | |
 
 ## Orchestrator log
