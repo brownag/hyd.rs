@@ -8,8 +8,7 @@ pinned snapshot of the Fortran source. The core library,
 [`hydrus-core`](crates/hydrus-core), does no file I/O and keeps all state in
 owned values. A rejected time step rolls back without side effects.
 
-**Status:** active development. The library has no stable API yet and does not
-read HYDRUS input files. You drive it from Rust.
+**Status:** active development. The library has no stable API yet. `hydrus-core::deck` parses legacy HYDRUS-1D input strings without file I/O, and [`hydrus-cli`](crates/hydrus-cli) runs supported water, heat, vapor, and meteorological case directories from the command line.
 
 ## Capabilities
 
@@ -21,10 +20,12 @@ read HYDRUS input files. You drive it from Rust.
 | Heat transport | Conduction and convection coupled one way to the accepted water step; default and Campbell conductivity | [Heat acceptance](planning/master/M6_HEAT_ACCEPTANCE.md) |
 | Vapor flow | Isothermal and thermal vapor flux coupled to water and heat, with supported boundary pairs | [Vapor coverage](planning/master/M6_VAPOR_COVERAGE.md) |
 | Meteorological forcing | Daily `Meteo.in` series, net radiation, potential evaporation, and atmospheric switching with vapor (`MetForcing`, `VaporWaterHeatDriver::step_atmospheric`), and the surface energy balance for bare soil (`lEnBal`, `lMetDaily=f`) | [Met acceptance](planning/master/M6_VAPOR_G22_3_ACCEPTANCE.md), [energy balance acceptance](planning/master/M6_ENERGY_BALANCE_ACCEPTANCE.md) |
+| Legacy decks & CLI | Filesystem-free `&str` parsers (`hydrus_core::deck`) and zero-dependency [`hydrus-cli`](crates/hydrus-cli) runner for supported M4 water and M6 heat/vapor/met/energy-balance case directories, emitting deterministic JSON summaries and optional text tables | [M10 deck & CLI acceptance](planning/master/M10_DECK_CLI_ACCEPTANCE.md) |
 
 Unsupported options are rejected with an error, never silently ignored. Not yet
-implemented: hysteresis, dual porosity, hydraulic models
-other than van Genuchten, and reading or writing HYDRUS input and output files.
+implemented: hysteresis, dual porosity, hydraulic models other than van
+Genuchten, and CLI execution of solute (`lChem=t`) decks or full legacy HYDRUS
+output file generation.
 See [goals](planning/GOALS.md) and the [roadmap](planning/master/ROADMAP_AND_RISKS.md).
 
 ## Getting started
@@ -39,10 +40,16 @@ cargo doc -p hydrus-core --no-deps --open
 
 Start with the [public exports](crates/hydrus-core/src/lib.rs). The main entry
 points are `advance_water_step`, `advance_solute_step`, the heat drivers in
-`hydrus_core::heat`, and `VaporWaterHeatDriver` in `hydrus_core::heat::vapor`.
-The [integration tests](crates/hydrus-core/tests) show complete runs, for
-example `water_acceptance.rs`, `water_solute_coupling.rs` and
-`vapor_met_parity.rs`.
+`hydrus_core::heat`, `VaporWaterHeatDriver` in `hydrus_core::heat::vapor`, and
+the `&str` deck parsers in `hydrus_core::deck`. The [integration tests](crates/hydrus-core/tests)
+show complete runs, for example `water_acceptance.rs`, `water_solute_coupling.rs`,
+`vapor_met_parity.rs`, and `deck_parser.rs`.
+
+To run a supported legacy case directory with `hydrus-cli`:
+
+```sh
+cargo run -p hydrus-cli -- run reference/vapor_fortran/cases/vapor_met_enbal_bare_soil_on --profile-table --tlevel-table --out-dir /tmp/hydrus-out
+```
 
 Python 3 runs the verification tools in [`tools/`](tools). GNU Fortran builds
 the reference executable for Fortran comparisons; you do not need it to build
