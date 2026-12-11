@@ -1,4 +1,5 @@
 mod boundary;
+mod dual_porosity;
 mod geometry;
 mod hysteresis;
 mod linear;
@@ -8,6 +9,11 @@ mod types;
 mod van_genuchten;
 
 pub use boundary::{transform_boundary_row, BoundaryCondition, BoundaryRow, BoundaryRowLocation};
+pub use dual_porosity::{
+    evaluate_dual_porosity_into, init_dual_por_equilibrium, init_total_water_split,
+    DualPorosityMaterial, DualPorosityMode, DualPorosityParameters, DualPorosityStepOutput,
+    DualPorosityTransferParameters,
+};
 pub use geometry::{
     adjacent_distance, arithmetic_face_conductivity, boundary_half_cell_width,
     geometric_face_conductivity, gravity_metric, layer_metrics, nodal_control_volume_width,
@@ -56,6 +62,9 @@ pub trait HydraulicModel: Send + Sync {
     fn evaluate(&self, head: f64) -> Result<Evaluation, HydraulicError>;
     fn derivatives(&self, head: f64) -> Result<HydraulicDerivatives, HydraulicError>;
     fn hysteresis_parameters(&self) -> Option<&HystereticVanGenuchtenParameters> {
+        None
+    }
+    fn dual_porosity_parameters(&self) -> Option<&DualPorosityParameters> {
         None
     }
 }
