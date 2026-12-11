@@ -20,8 +20,8 @@ Branch: `feat/plan-35` (cut from `main` at `f8f44a7`, D-6). Optional PR checkpoi
 | 1 | 35.1.2 | G30 | done | `c395b8c`, `05cd489` |
 | 1 | 35.1.3 | G29 | done | `1775f3d`, `03388ae` |
 | 1 | 35.1.4 | G35 | done | `f3bf0e2`, `a74a29d` |
-| gate | D-9 | G27 | awaiting-approval | |
-| 2 | 35.2.1 | G27 | blocked (Gate D-9) | |
+| gate | D-9 | G27 | approved (2026-12-11) | |
+| 2 | 35.2.1 | G27 | done | `8e39abe`, `e185b83` |
 | 2 | 35.2.2 | G29 | done | `66f41b1`, `66a6f1b`, `69187ee` |
 | 2 | 35.2.3 | G35 | done | `a2f7aa4`, `fd21b5b`, `87c1ccb` |
 | 3 | 35.3.1 | G30 | done | `f032546`, `6342d5a` |
@@ -29,18 +29,19 @@ Branch: `feat/plan-35` (cut from `main` at `f8f44a7`, D-6). Optional PR checkpoi
 | 3 | 35.3.3 | G29 | done | `2a6b687`, `98c4cd8` |
 | 4 | 35.4.1 | G30 | done | `ef2e4b8`, `6206258` |
 | 5 | 35.5.1 | G30 | done | `9bff137`, `5f2f67f` |
-| checkpoint | PR-A | G27+G30 | branched (`feat/plan-35-pr-a-g30`, G30 done; G27 gated on D-9) | `5f2f67f` |
+| checkpoint | PR-A | G27+G30 | branched (`feat/plan-35-pr-a-g30`) | `5f2f67f` |
 | 6 | 35.6.1 | G29 | done | `0b98de2`, `b977f11` |
 | 7 | 35.7.1 | G29 | done | `afa3856`, `fe50e2f` |
-| gate | H-1 | G29 | awaiting-approval (plus 2 `iHyst=3` `src/` blockers) | |
-| 8 | 35.8.1 | G29 | blocked (Gate H-1) | |
-| checkpoint | PR-B | G29 | branched (`feat/plan-35-pr-b-g29-pre-gate`, pre-Gate H-1) | `fe50e2f` |
+| 7 | 35.7.2 | G29 | done (`iHyst=3` remediation) | `fd0f1e1`, `f4e2670` |
+| gate | H-1 | G29 | approved (2026-12-11, Option A1) | |
+| 8 | 35.8.1 | G29 | done | `8a6926b`, `a7a0dc3`, `e0bdfbb` |
+| checkpoint | PR-B | G29 | branched (`feat/plan-35-pr-b-g29-pre-gate`) | `fe50e2f` |
 | 9 | 35.9.1 | G35 | done | `5087b7a`, `9f078a1` |
 | 9 | 35.9.2 | G35 | done | `ba225ab`, `755c3c8` |
 | 10 | 35.10.1 | G35 | done | `4937e73`, `1547a29` |
 | 11 | 35.11.1 | G35 | done | `063ae92`, `c0c5af5` |
-| gate | DP-1 | G35 | awaiting-approval | |
-| 12 | 35.12.1 | G35 | blocked (Gate DP-1) | |
+| gate | DP-1 | G35 | approved (2026-12-11, Option A) | |
+| 12 | 35.12.1 | G35 | done | `4a14a81`, `a24f05f`, `082544f` |
 
 ## Orchestrator log
 
