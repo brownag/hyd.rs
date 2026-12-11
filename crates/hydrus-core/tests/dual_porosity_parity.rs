@@ -1,13 +1,15 @@
 //! Structural checks, rollback invariants, mass-balance checks, typed-rejection
-//! checks, and parity-measurement harness for M8 dual porosity (`iDualPor = 1, 2`)
-//! against the seven pinned Fortran fixtures under `reference/dual_porosity_fortran/`.
+//! checks, parity assertions, and measurement harness for M8 dual porosity
+//! (`iDualPor = 1, 2`) against the seven pinned Fortran fixtures under
+//! `reference/dual_porosity_fortran/`.
 //!
-//! Always-on tests assert fixture/executable provenance pins, solver execution
-//! across all seven cases (`dp_1..dp_7`), qualitative dual-porosity physics
-//! (`iDualPor = 1, 2`, `Omega = 0` control, `KsIm = 0` floor, `lInitW` layered
-//! split, `hCritA` shutoff, and Picard retry), total-system mass balance closure,
-//! atomic rollback on step failures, and typed cross-physics / selector rejections.
-//! No parity bounds are asserted here (deferred to Gate DP-1 / Task `35.12.1`).
+//! Always-on tests assert fixture/executable/criteria provenance pins, solver
+//! execution across all seven cases (`dp_1..dp_7`), qualitative dual-porosity
+//! physics (`iDualPor = 1, 2`, `Omega = 0` control, `KsIm = 0` floor, `lInitW`
+//! layered split, `hCritA` shutoff, and Picard retry), total-system mass
+//! balance closure, atomic rollback on step failures, typed cross-physics /
+//! selector rejections, and Gate DP-1 Option A parity bounds across `replay`
+//! and `adaptive` modes (`reference/dual_porosity_fortran/criteria.json`).
 //!
 //! Run the measurement harness to `.development/35.11.1/`:
 //!
@@ -38,6 +40,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const EXECUTABLE_SHA256: &str = "6d5c4137ce5281854a8a2f1f3eae7a401686404f4caf06b925f573fe2aca5f50";
+const CRITERIA_SHA256: &str = "aba491cd7daf231cb43fe512a7913eafda99dc23f0c6e56da50f72a2515eac5c";
+const CONTRACT_SHA256: &str = "c23a78100de2b0e7bc9c5565b1f8770c70575e67bfa576b67f231f70ec34d17c";
 const TIME_EPS: f64 = 1.0e-11;
 const MINIMUM_PIVOT: f64 = 1.0e-12;
 
@@ -1998,4 +2002,346 @@ fn measure_dual_porosity_parity() {
     .expect("write measurement.json");
     fs::write(out_dir.join("measurement.txt"), lines.join("\n") + "\n")
         .expect("write measurement.txt");
+}
+
+// ----------------------------------------------------------------------------------------------
+// Asserting parity tests (bounds read from criteria.json, never hard-coded here)
+// ----------------------------------------------------------------------------------------------
+
+fn load_criteria() -> &'static Value {
+    static CRITERIA: OnceLock<Value> = OnceLock::new();
+    CRITERIA.get_or_init(|| {
+        let path = ref_dir().join("criteria.json");
+        assert_eq!(
+            sha256_hex(&path),
+            CRITERIA_SHA256,
+            "reference/dual_porosity_fortran/criteria.json SHA-256 differs from pinned value"
+        );
+        let value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(value["schema_version"], "dual-porosity-criteria-v1");
+        assert_eq!(value["executable_sha256"], EXECUTABLE_SHA256);
+        assert_eq!(value["contract_sha256"], CONTRACT_SHA256);
+        value
+    })
+}
+
+fn criteria_abs(rule: &Value, label: &str) -> f64 {
+    assert_eq!(rule["rule"], "abs", "{label}.rule");
+    let abs = rule["absolute"].as_f64().expect("criteria absolute");
+    assert!(abs.is_finite() && abs >= 0.0, "{label}.absolute");
+    abs
+}
+
+fn criteria_abs_or_rel(rule: &Value, expected_rule: &str, label: &str) -> (f64, f64) {
+    assert_eq!(rule["rule"], expected_rule, "{label}.rule");
+    let abs = rule["absolute"].as_f64().expect("criteria absolute");
+    let rel = rule["relative"].as_f64().expect("criteria relative");
+    assert!(abs.is_finite() && abs >= 0.0, "{label}.absolute");
+    assert!(rel.is_finite() && rel >= 0.0, "{label}.relative");
+    (abs, rel)
+}
+
+fn assert_nod_inf_mode_parity(
+    mode_name: &str,
+    runner: fn(usize) -> &'static Result<DualPorosityRun, String>,
+) {
+    let crit = load_criteria();
+    let rules = &crit["modes"][mode_name]["nod_inf"];
+    assert!(rules.is_object(), "missing modes.{mode_name}.nod_inf");
+
+    let (head_abs, head_rel) = criteria_abs_or_rel(
+        &rules["head"],
+        "max_abs_or_rel_ref",
+        &format!("{mode_name}.nod_inf.head"),
+    );
+    let mob_bound = criteria_abs(
+        &rules["mobile_moisture"],
+        &format!("{mode_name}.nod_inf.mobile_moisture"),
+    );
+    let im_bound = criteria_abs(
+        &rules["immobile_moisture"],
+        &format!("{mode_name}.nod_inf.immobile_moisture"),
+    );
+    let wtrans_bound = criteria_abs(&rules["w_trans"], &format!("{mode_name}.nod_inf.w_trans"));
+    let flux_bound = criteria_abs(
+        &rules["flux_shift"],
+        &format!("{mode_name}.nod_inf.flux_shift"),
+    );
+
+    for (idx, &spec) in CASES.iter().enumerate() {
+        let fixture = load_fixture(spec);
+        let run = runner(idx).as_ref().unwrap();
+        let depths = vec_f64(&fixture["node_depths"]);
+        let ref_head = matrix_f64(&fixture["head"]);
+        let ref_mob = matrix_f64(&fixture["mobile_moisture"]);
+        let ref_im = matrix_f64(&fixture["immobile_moisture"]);
+        let ref_wtrans = matrix_f64(&fixture["w_trans"]);
+        let ref_flux = matrix_f64(&fixture["flux"]);
+
+        assert_eq!(run.node_blocks.len(), ref_head.len(), "{}", spec.id);
+        for (ti, block) in run.node_blocks.iter().enumerate() {
+            for ni in 0..depths.len() {
+                let d = depths[ni];
+                let h_r = block.head[ni];
+                let h_f = ref_head[ti][ni];
+                let h_b = head_abs.max(head_rel * h_f.abs());
+                assert!(
+                    h_r.is_finite() && (h_r - h_f).abs() <= h_b,
+                    "{} [{mode_name}] head t={} z={d}: rust={h_r} ref={h_f} diff={} > {h_b}",
+                    spec.id,
+                    block.time,
+                    (h_r - h_f).abs()
+                );
+
+                for (fname, r_val, f_val, bound) in [
+                    (
+                        "mobile_moisture",
+                        block.mobile_moisture[ni],
+                        ref_mob[ti][ni],
+                        mob_bound,
+                    ),
+                    (
+                        "immobile_moisture",
+                        block.immobile_moisture[ni],
+                        ref_im[ti][ni],
+                        im_bound,
+                    ),
+                    (
+                        "w_trans",
+                        block.w_trans[ni],
+                        ref_wtrans[ti][ni],
+                        wtrans_bound,
+                    ),
+                    (
+                        "flux_shift",
+                        block.flux_shift[ni],
+                        ref_flux[ti][ni],
+                        flux_bound,
+                    ),
+                ] {
+                    let diff = (r_val - f_val).abs();
+                    assert!(
+                        r_val.is_finite() && diff <= bound,
+                        "{} [{mode_name}] {fname} t={} z={d}: rust={r_val} ref={f_val} diff={diff} > {bound}",
+                        spec.id,
+                        block.time
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn assert_balance_mode_parity(
+    mode_name: &str,
+    runner: fn(usize) -> &'static Result<DualPorosityRun, String>,
+) {
+    let crit = load_criteria();
+    let rules = &crit["modes"][mode_name]["balance"];
+    assert!(rules.is_object(), "missing modes.{mode_name}.balance");
+
+    let w_vol_bound = criteria_abs(&rules["w_volume"], &format!("{mode_name}.balance.w_volume"));
+    let w_vol_im_bound = criteria_abs(
+        &rules["w_volume_im"],
+        &format!("{mode_name}.balance.w_volume_im"),
+    );
+    let top_bound = criteria_abs(
+        &rules["top_flux_shift"],
+        &format!("{mode_name}.balance.top_flux_shift"),
+    );
+    let bot_bound = criteria_abs(
+        &rules["bot_flux_shift"],
+        &format!("{mode_name}.balance.bot_flux_shift"),
+    );
+
+    for (idx, &spec) in CASES.iter().enumerate() {
+        let fixture = load_fixture(spec);
+        let run = runner(idx).as_ref().unwrap();
+        let depths = vec_f64(&fixture["node_depths"]);
+        let x_rev: Vec<f64> = depths.iter().copied().rev().collect();
+        let bal_rows = fixture["balance_rows"].as_array().unwrap();
+        assert_eq!(run.node_blocks.len(), bal_rows.len(), "{}", spec.id);
+
+        for (ti, block) in run.node_blocks.iter().enumerate() {
+            let brow = &bal_rows[ti];
+            let btime = brow["time"].as_f64().unwrap();
+            assert!((btime - block.time).abs() <= 1.0e-6);
+
+            let mob_rev: Vec<f64> = block.mobile_moisture.iter().copied().rev().collect();
+            let im_rev: Vec<f64> = block.immobile_moisture.iter().copied().rev().collect();
+            let w_vol = integrate_moisture_volume(&x_rev, &mob_rev);
+            let w_vol_im = integrate_moisture_volume(&x_rev, &im_rev);
+
+            for (fname, r_val, f_val, bound) in [
+                (
+                    "w_volume",
+                    w_vol,
+                    brow["w_volume"].as_f64().unwrap(),
+                    w_vol_bound,
+                ),
+                (
+                    "w_volume_im",
+                    w_vol_im,
+                    brow["w_volume_im"].as_f64().unwrap(),
+                    w_vol_im_bound,
+                ),
+                (
+                    "top_flux_shift",
+                    block.flux_shift[0],
+                    brow["top_flux"].as_f64().unwrap(),
+                    top_bound,
+                ),
+                (
+                    "bot_flux_shift",
+                    *block.flux_shift.last().unwrap(),
+                    brow["bot_flux"].as_f64().unwrap(),
+                    bot_bound,
+                ),
+            ] {
+                let diff = (r_val - f_val).abs();
+                assert!(
+                    r_val.is_finite() && diff <= bound,
+                    "{} [{mode_name}] balance.{fname} t={btime}: rust={r_val} ref={f_val} diff={diff} > {bound}",
+                    spec.id
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn criteria_pin_and_metadata_match_contract() {
+    let crit = load_criteria();
+    let cases = crit["cases"].as_array().expect("criteria cases array");
+    assert_eq!(cases.len(), CASES.len());
+    for (expected, actual) in CASES.iter().zip(cases) {
+        assert_eq!(actual.as_str(), Some(expected.id));
+    }
+    let contract_path = repo_root().join(crit["contract_path"].as_str().expect("contract_path"));
+    assert_eq!(sha256_hex(&contract_path), CONTRACT_SHA256);
+}
+
+#[test]
+fn replay_nod_inf_parity_passes_criteria() {
+    assert_nod_inf_mode_parity("replay", run_replay_cached);
+}
+
+#[test]
+fn adaptive_nod_inf_parity_passes_criteria() {
+    assert_nod_inf_mode_parity("adaptive", run_adaptive_cached);
+}
+
+#[test]
+fn replay_and_adaptive_balance_parity_passes_criteria() {
+    assert_balance_mode_parity("replay", run_replay_cached);
+    assert_balance_mode_parity("adaptive", run_adaptive_cached);
+}
+
+#[test]
+fn replay_t_level_parity_passes_criteria() {
+    let crit = load_criteria();
+    let rules = &crit["modes"]["replay"]["t_level"];
+    assert!(rules.is_object(), "missing modes.replay.t_level");
+
+    let (h_top_abs, h_top_rel) = criteria_abs_or_rel(
+        &rules["h_top"],
+        "max_abs_or_rel_ref",
+        "replay.t_level.h_top",
+    );
+    let v_top_bound = criteria_abs(&rules["v_top_shift"], "replay.t_level.v_top_shift");
+    let v_bot_bound = criteria_abs(
+        &rules["v_bot_shift_non_retried"],
+        "replay.t_level.v_bot_shift_non_retried",
+    );
+    let v_bot_dp2_step1_bound = criteria_abs(
+        &rules["v_bot_shift_retried_step1"],
+        "replay.t_level.v_bot_shift_retried_step1",
+    );
+    let retried_step1_cases: Vec<&str> = rules["v_bot_shift_retried_step1"]["cases"]
+        .as_array()
+        .expect("retried cases")
+        .iter()
+        .map(|v| v.as_str().expect("case str"))
+        .collect();
+    let vol_bound = criteria_abs(&rules["volume"], "replay.t_level.volume");
+    let (cum_abs, cum_rel) = criteria_abs_or_rel(
+        &rules["cum_wtrans"],
+        "max_abs_or_rel_peak_ref",
+        "replay.t_level.cum_wtrans",
+    );
+
+    for (idx, &spec) in CASES.iter().enumerate() {
+        let fixture = load_fixture(spec);
+        let run = run_replay_cached(idx).as_ref().unwrap();
+        let tl_rows = fixture["t_level_rows"].as_array().unwrap();
+        let ri_rows = fixture["run_inf_rows"].as_array().unwrap();
+        assert_eq!(run.replay_t_level_steps.len(), tl_rows.len(), "{}", spec.id);
+
+        let peak_cum_wtrans = tl_rows
+            .iter()
+            .map(|r| r["cum_wtrans"].as_f64().unwrap().abs())
+            .fold(0.0_f64, f64::max);
+        let cum_bound = cum_abs.max(cum_rel * peak_cum_wtrans);
+
+        for (si, step) in run.replay_t_level_steps.iter().enumerate() {
+            let tl = &tl_rows[si];
+            let t_ref = ri_rows[si]["time"].as_f64().unwrap();
+
+            let h_f = tl["h_top"].as_f64().unwrap();
+            let h_b = h_top_abs.max(h_top_rel * h_f.abs());
+            assert!(
+                step.h_top.is_finite() && (step.h_top - h_f).abs() <= h_b,
+                "{} t_level.h_top step {} (t={t_ref}): rust={} ref={h_f} diff={} > {h_b}",
+                spec.id,
+                si + 1,
+                step.h_top,
+                (step.h_top - h_f).abs()
+            );
+
+            let v_top_f = tl["v_top"].as_f64().unwrap();
+            assert!(
+                step.v_top_shift.is_finite() && (step.v_top_shift - v_top_f).abs() <= v_top_bound,
+                "{} t_level.v_top_shift step {} (t={t_ref}): rust={} ref={v_top_f} diff={} > {v_top_bound}",
+                spec.id,
+                si + 1,
+                step.v_top_shift,
+                (step.v_top_shift - v_top_f).abs()
+            );
+
+            let v_bot_f = tl["v_bot"].as_f64().unwrap();
+            let vb_bound = if retried_step1_cases.contains(&spec.id) {
+                v_bot_dp2_step1_bound
+            } else {
+                v_bot_bound
+            };
+            assert!(
+                step.v_bot_shift.is_finite() && (step.v_bot_shift - v_bot_f).abs() <= vb_bound,
+                "{} t_level.v_bot_shift step {} (t={t_ref}): rust={} ref={v_bot_f} diff={} > {vb_bound}",
+                spec.id,
+                si + 1,
+                step.v_bot_shift,
+                (step.v_bot_shift - v_bot_f).abs()
+            );
+
+            let vol_f = tl["volume"].as_f64().unwrap();
+            assert!(
+                step.volume.is_finite() && (step.volume - vol_f).abs() <= vol_bound,
+                "{} t_level.volume step {} (t={t_ref}): rust={} ref={vol_f} diff={} > {vol_bound}",
+                spec.id,
+                si + 1,
+                step.volume,
+                (step.volume - vol_f).abs()
+            );
+
+            let cw_f = tl["cum_wtrans"].as_f64().unwrap();
+            assert!(
+                step.cum_wtrans.is_finite() && (step.cum_wtrans - cw_f).abs() <= cum_bound,
+                "{} t_level.cum_wtrans step {} (t={t_ref}): rust={} ref={cw_f} diff={} > {cum_bound}",
+                spec.id,
+                si + 1,
+                step.cum_wtrans,
+                (step.cum_wtrans - cw_f).abs()
+            );
+        }
+    }
 }
