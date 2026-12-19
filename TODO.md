@@ -11,9 +11,9 @@ Resolve the significant code-review findings on `feat/hysteresis` (CLI atmospher
 - [x] Verify with `cargo test -p hydrus-cli` and make a focused local commit.
 
 ### 2. Hysteresis Hardening & Cleanup (`hydrus-core`)
-- [ ] Guard `ipsw1` bounds (`ipsw1 >= 0 && (ipsw1 as usize) < LENHARD_IPATH`) in `commit_lenhard_node` (`crates/hydrus-core/src/hydraulics/hysteresis.rs`) before indexing `node.rhsw`/`node.rasw`, returning `HydraulicError::InvalidParameter` on out-of-range input, and add a unit test covering `ipsw = LENHARD_IPATH as i32`.
-- [ ] Remove the unused `HysteresisState::new_lenhard` wrapper from `crates/hydrus-core/src/hydraulics/hysteresis.rs`.
-- [ ] Verify with `cargo test -p hydrus-core --lib hydraulics::hysteresis` and `cargo test -p hydrus-core --test hysteresis_parity`, then make a focused local commit.
+- [x] Guard `ipsw1` bounds (`ipsw1 >= 0 && (ipsw1 as usize) < LENHARD_IPATH`) in `commit_lenhard_node` (`crates/hydrus-core/src/hydraulics/hysteresis.rs`) before indexing `node.rhsw`/`node.rasw`, returning `HydraulicError::InvalidParameter` on out-of-range input, and add a unit test covering `ipsw = LENHARD_IPATH as i32`.
+- [x] Remove the unused `HysteresisState::new_lenhard` wrapper from `crates/hydrus-core/src/hydraulics/hysteresis.rs`.
+- [x] Verify with `cargo test -p hydrus-core --lib hydraulics::hysteresis` and `cargo test -p hydrus-core --test hysteresis_parity`, then make a focused local commit.
 
 ### 3. Standards Smell Refactors (`tools/` & `crates/hydrus-core/tests/`)
 - [ ] Extract shared HYDRUS-1D reference output parsers (`T_LEVEL.OUT`, `RUN_INF.OUT`, `BALANCE.OUT`) from `tools/run_dual_porosity_reference.py` and `tools/run_hysteresis_reference.py` into a common helper module under `tools/`, update both runners, verify with `python3 -m unittest discover -s tools -p 'test_*.py'`, and commit.
