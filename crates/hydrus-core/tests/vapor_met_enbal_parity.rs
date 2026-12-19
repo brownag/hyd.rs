@@ -25,7 +25,9 @@ use vapor_met::{MetRun, RunOptions, ENBAL_CASE, VAPOR_FIELDS};
 const FIXTURE_SHA256: &str = "eef76873f9f24d619c0802e90b5c1332c58d2d8187da0107d73dfc9e8c5ae69e";
 const SIDECAR_SHA256: &str = "3ecbfcb3780fe51cf3da6e97d5ead4b128183211f610f25f91d6e47adf2798d7";
 const EXECUTABLE_SHA256: &str = "87969711f9241b836ad04e24c1987c46e58de2c035d09270ef5c0a33b0519638";
-const CRITERIA_SHA256: &str = "4c89f61a1be36d9bb6cbd552d2264f1d381708180e0bd1060b3992c4643f9a73";
+#[path = "support/vapor_criteria.rs"]
+mod vapor_criteria;
+use vapor_criteria::CRITERIA_SHA256;
 const STEP_COUNT: usize = 4322;
 const TERMS: [&str; 7] = [
     "rns",

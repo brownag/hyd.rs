@@ -28,7 +28,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vapor_met::{KodChange, MetRun, RunOptions};
 
-const CRITERIA_SHA256: &str = "4c89f61a1be36d9bb6cbd552d2264f1d381708180e0bd1060b3992c4643f9a73";
+#[path = "support/vapor_criteria.rs"]
+mod vapor_criteria;
+use vapor_criteria::CRITERIA_SHA256;
 const FIXTURE_SHA256: &str = "75b4207387dff4838fba38c88eaed2527f7e450683e0f12ed418061abdd9a877";
 /// Fortran `KodT` switches (RUN_INF.OUT of the pinned run, task 31.2.1 gate): the first
 /// step whose printed `KodT` has the new value, as time at the end of that step.

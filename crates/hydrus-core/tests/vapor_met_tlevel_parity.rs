@@ -20,7 +20,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use vapor_met::{MetRun, RunOptions, StepTrace};
 
-const CRITERIA_SHA256: &str = "4c89f61a1be36d9bb6cbd552d2264f1d381708180e0bd1060b3992c4643f9a73";
+#[path = "support/vapor_criteria.rs"]
+mod vapor_criteria;
+use vapor_criteria::CRITERIA_SHA256;
 const SIDECAR_SHA256: &str = "09c7c89bd9fc1f0f17bf148c09f2acc97c784512ec6e4c55ac492c7db6d598a9";
 const SWITCH_TIMES: [f64; 3] = [42.7, 120.1, 200.3];
 
