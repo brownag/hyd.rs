@@ -20,8 +20,8 @@ Resolve the significant code-review findings on `feat/hysteresis` (CLI atmospher
 - [x] Centralize `CRITERIA_SHA256` for vapor parity tests into a shared helper module under `crates/hydrus-core/tests/`, update all 7 `vapor_*` parity test files to use it, verify with `cargo test -p hydrus-core --tests`, and commit.
 
 ### 4. Planning Hygiene & Final Verification
-- [ ] Verify the pinned `hydrus-reference` binary SHA-256 (`87969711f9241b836ad04e24c1987c46e58de2c035d09270ef5c0a33b0519638`) and check off the baseline gate in `planning/STATE_35.md` in a separate `docs(planning):` commit.
-- [ ] Run full workspace checks: `cargo test --workspace --no-fail-fast`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `python3 -m unittest discover -s tools -p 'test_*.py'`.
+- [x] Verify the pinned `hydrus-reference` binary SHA-256 (`87969711f9241b836ad04e24c1987c46e58de2c035d09270ef5c0a33b0519638`) and check off the baseline gate in `planning/STATE_35.md` in a separate `docs(planning):` commit.
+- [x] Run full workspace checks: `cargo test --workspace --no-fail-fast`, `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, and `python3 -m unittest discover -s tools -p 'test_*.py'`.
 
 ## Notes
 - **Branch:** Work directly on `feat/hysteresis` (current branch).
