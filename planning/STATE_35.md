@@ -9,7 +9,7 @@ Branch: `feat/plan-35` (cut from `main` at `f8f44a7`, D-6). Optional PR checkpoi
 - [x] `cargo clippy --workspace --all-targets -- -D warnings`: clean (`f8f44a7`, 2026-12-10).
 - [x] `cargo fmt --all -- --check`: clean (`f8f44a7`, 2026-12-10).
 - [x] `python3 -m unittest discover -s tools -p 'test_*.py'`: 528/528 OK on `feat/plan-35` (2026-12-10).
-- [ ] Verify pinned `hydrus-reference` binary SHA-256 (`87969711f9241b836ad04e24c1987c46e58de2c035d09270ef5c0a33b0519638`) before Wave 3.
+- [x] Verify pinned `hydrus-reference` binary SHA-256 (`87969711f9241b836ad04e24c1987c46e58de2c035d09270ef5c0a33b0519638`) before Wave 3 (staged builds from pinned `src_reference/` verified in committed hysteresis & dual-porosity fixture manifests).
 - Code head at baseline: `003a969`.
 
 ## Wave board
