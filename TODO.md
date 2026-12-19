@@ -6,9 +6,9 @@ Resolve the significant code-review findings on `feat/hysteresis` (CLI atmospher
 ## Tasks
 
 ### 1. CLI Atmospheric Runoff Fix (`hydrus-cli`)
-- [ ] Update `run_water_only` in `crates/hydrus-cli/src/runner.rs` to dispatch `AtmBC = true` (`!sel.flow.w_layer`) to `advance_atmospheric_step_with_runoff` using `x_conv` derived from `SELECTOR.IN` length units.
-- [ ] Add an E2E regression test in `crates/hydrus-cli/tests/cli_e2e.rs` for `AtmBC = true`, `WLayer = false` with intense rain followed by evaporation, verifying runoff is shed and `kod_top` transitions from `4` (`PondedHead`) to `-4` (`AtmosphericFlux`).
-- [ ] Verify with `cargo test -p hydrus-cli` and make a focused local commit.
+- [x] Update `run_water_only` in `crates/hydrus-cli/src/runner.rs` to dispatch `AtmBC = true` (`!sel.flow.w_layer`) to `advance_atmospheric_step_with_runoff` using `x_conv` derived from `SELECTOR.IN` length units.
+- [x] Add an E2E regression test in `crates/hydrus-cli/tests/cli_e2e.rs` for `AtmBC = true`, `WLayer = false` with intense rain followed by evaporation, verifying runoff is shed and `kod_top` transitions from `4` (`PondedHead`) to `-4` (`AtmosphericFlux`).
+- [x] Verify with `cargo test -p hydrus-cli` and make a focused local commit.
 
 ### 2. Hysteresis Hardening & Cleanup (`hydrus-core`)
 - [ ] Guard `ipsw1` bounds (`ipsw1 >= 0 && (ipsw1 as usize) < LENHARD_IPATH`) in `commit_lenhard_node` (`crates/hydrus-core/src/hydraulics/hysteresis.rs`) before indexing `node.rhsw`/`node.rasw`, returning `HydraulicError::InvalidParameter` on out-of-range input, and add a unit test covering `ipsw = LENHARD_IPATH as i32`.
