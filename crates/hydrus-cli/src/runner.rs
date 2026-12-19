@@ -4,6 +4,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use hydrus_core::atmospheric::advance_atmospheric_step_with_runoff;
 use hydrus_core::deck::{parse_case_decks, CaseDeckTexts, DeckError, ParsedCaseDeck, SelectorDeck};
 use hydrus_core::heat::capacity::TempMaterial;
 use hydrus_core::heat::config::{HeatConfig, HeatConfigError, HeatConfigInput};
@@ -1092,7 +1093,18 @@ fn run_water_only(ctx: &CommonRunContext<'_>) -> Result<RunOutput, CliError> {
         };
 
         let report = if let Some(sched) = &schedule {
-            advance_atmospheric_step(&mut water, &mut workspace, input, policy, sched)?
+            if sel.flow.w_layer {
+                advance_atmospheric_step(&mut water, &mut workspace, input, policy, sched)?
+            } else {
+                advance_atmospheric_step_with_runoff(
+                    &mut water,
+                    &mut workspace,
+                    input,
+                    policy,
+                    sched,
+                    sel.x_conv,
+                )?
+            }
         } else {
             advance_water_step(&mut water, &mut workspace, input, policy)?
         };

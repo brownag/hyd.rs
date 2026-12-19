@@ -346,6 +346,75 @@ end
 }
 
 #[test]
+fn water_only_atmospheric_wlayer_false_sheds_runoff_and_recovers_to_evaporation() {
+    let dir = TempDir::new("water_atm_runoff");
+    dir.write(
+        "SELECTOR.IN",
+        &water_selector(SelectorSpec {
+            flag_line1: "t f f f f f f f t f",
+            top_bc_line: "t f -4 f",
+            bot_bc_line: "f f t f -5 f 0",
+            ..SelectorSpec::default()
+        }),
+    );
+    dir.write("PROFILE.DAT", water_profile_5_nodes());
+    dir.write(
+        "ATMOSPH.IN",
+        "\
+Pcp_File_Version=4
+*** BLOCK I: ATMOSPHERIC INFORMATION ***********************************
+MaxAL
+2
+DailyVar SinusVar lLAI lBCCycles lInterc
+f f f f f
+hCritS
+0
+tAtm Prec rSoil rRoot hCritA rB hB ht
+0.2 50.0 0.0 0.0 10000 0 0 0
+0.4 0.0 0.05 0.0 10000 0 0 0
+end
+",
+    );
+
+    let out = run_cli_case(dir.path(), &["--tlevel-table"]);
+    assert_exit_code(&out, 0, "water_only atmospheric WLayer=false runoff");
+    let text = stdout_str(&out);
+    let tlevel = text
+        .split("# T_LEVEL TABLE")
+        .nth(1)
+        .expect("missing T_LEVEL TABLE");
+    let rows: Vec<Vec<&str>> = tlevel
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("Time"))
+        .map(|l| l.split_whitespace().collect())
+        .collect();
+    assert!(!rows.is_empty(), "expected T_LEVEL rows");
+    // Columns: 0=Time, 1=dt, 2=Iter, 3=KodTop, 4=hTop, 5=vTop, 6=vBot, 7=StorageChg.
+    // Intense rain (50 > Ks) must trigger ponded head (KodTop == 4) during [0, 0.2],
+    // and WLayer=false must shed runoff and transition back to atmospheric flux (-4)
+    // once evaporation starts in (0.2, 0.4].
+    let saw_ponded_during_rain = rows.iter().any(|cols| {
+        let t: f64 = cols[0].parse().unwrap();
+        t <= 0.2 + 1e-9 && cols[3] == "4"
+    });
+    let final_row = rows.last().unwrap();
+    let final_h_top: f64 = final_row[4].parse().unwrap();
+    assert!(
+        saw_ponded_during_rain,
+        "expected ponded mode (KodTop=4) during intense rain, got rows: {rows:?}"
+    );
+    assert_eq!(
+        final_row[3], "-4",
+        "expected WLayer=false to recover to AtmosphericFlux (-4) under evaporation, got: {final_row:?}"
+    );
+    assert!(
+        final_h_top < 0.0,
+        "expected negative top head after runoff + evaporation, got {final_h_top}"
+    );
+}
+
+#[test]
 fn committed_heat_only_cases_run_end_to_end() {
     let root = repo_root();
     for case_name in [
