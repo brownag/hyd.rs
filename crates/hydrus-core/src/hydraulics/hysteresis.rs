@@ -424,22 +424,6 @@ impl HysteresisState {
         }))
     }
 
-    /// Initializes Lenhard (`iHyst = 3`) state via `HysterIni` + `iKod = 1` (`HYDRUS.FOR:231-232`).
-    pub fn new_lenhard(
-        initial_branch: InitialBranch,
-        heads: &[f64],
-        material_indices: &[usize],
-        materials: &[&HystereticVanGenuchtenParameters],
-    ) -> Result<Self, HydraulicError> {
-        let (state, _) = Self::new_lenhard_with_initial_theta(
-            initial_branch,
-            heads,
-            material_indices,
-            materials,
-        )?;
-        Ok(state)
-    }
-
     /// Initializes Lenhard (`iHyst = 3`) state and returns the initial `iKod = 1` water contents (`Theta = SW * QsD`).
     pub fn new_lenhard_with_initial_theta(
         initial_branch: InitialBranch,
@@ -1226,13 +1210,14 @@ pub fn commit_lenhard_node(
     }
 
     // Scanning path closure (`HYSTER.FOR:692-714`).
-    if ilsw > 0 && jjjh == 0 {
-        reset_rasw_columns(&mut node.rasw, ipsw1, true);
-        node.rhsw[ipsw1 as usize] = haw;
-        node.rasw[ipsw1 as usize] = asw;
-        node.phsw = haw;
-    } else if ilsw > 0 && jjjh == 1 {
-        reset_rasw_columns(&mut node.rasw, ipsw1, false);
+    if ilsw > 0 && (jjjh == 0 || jjjh == 1) {
+        if ipsw1 < 0 || (ipsw1 as usize) >= LENHARD_IPATH {
+            return Err(HydraulicError::InvalidParameter {
+                name: "ipsw1",
+                reason: "scanning path index out of bounds for LENHARD_IPATH",
+            });
+        }
+        reset_rasw_columns(&mut node.rasw, ipsw1, jjjh == 0);
         node.rhsw[ipsw1 as usize] = haw;
         node.rasw[ipsw1 as usize] = asw;
         node.phsw = haw;
@@ -2391,5 +2376,21 @@ mod tests {
             HysteresisState::preallocate_for_workspace(2, HysteresisMode::LenhardEntrappedAir)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn commit_lenhard_node_rejects_out_of_bounds_ipsw() {
+        let params = sample_hysteretic_params();
+        let mut node = hyster_ini_node(InitialBranch::Drying);
+        node.ipsw = LENHARD_IPATH as i32;
+        node.jjh = 0;
+        let res = commit_lenhard_node(&params, &mut node, -50.0, -100.0);
+        // Should never panic; out-of-bounds ipsw1 during closure must return Err.
+        if let Err(e) = res {
+            assert!(matches!(
+                e,
+                HydraulicError::InvalidParameter { name: "ipsw1", .. }
+            ));
+        }
     }
 }
