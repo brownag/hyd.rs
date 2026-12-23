@@ -1,7 +1,7 @@
 # Project Goals (`planning/GOALS.md`)
 
-Last Updated: 2026-12-07
-Source State: [STATE_33.md](STATE_33.md) (plan [EXECUTION_PLAN_33.md](EXECUTION_PLAN_33.md))
+Last Updated: 2026-12-11
+Source State: [STATE_35.md](STATE_35.md) (plan [EXECUTION_PLAN_35.md](EXECUTION_PLAN_35.md))
 
 Magic Wand refresh (2026-11-24, user-approved): ranking criteria unchanged (retire Fortran risk early, land on main soon, minimize gate load). Circle is one root goal plus an orthogonal no-code cleanup track. G24 is complete (PR #1, `3f328fc`). New candidates: G28 (Picard switching deviation, folded into G26), G29 (hysteresis, roadmap M7) and G30 (input deck and CLI, roadmap M10).
 
@@ -9,36 +9,26 @@ Magic Wand refresh (2026-11-24, second, user-approved): ranking criteria unchang
 
 Magic Wand refresh (2026-12-07, user-approved): ranking criteria unchanged. G32 is complete (PR #2, `d1a2a18`, which carried orchestrations 32 and 33). G20 is circled. A no-code track runs beside it: G33 (README rewrite), then G22.2-C7 with G34 folded in (local branch and worktree cleanup). New candidates: G33, G34, G35 (dual porosity, roadmap M8, previously untracked) and G36 (accepted but unimplemented vapor water-flux forms). Upstream reporting of source defects was considered and pruned.
 
-Dependency graph (2026-12-07): `G27 -> G20` (soft; a met fixture with nonzero vapor fields also strengthens energy-balance evidence). `G20 -> G30` (soft; G20 closes the M6 heat/vapor/energy chain before M10 input-deck work). G33, G22.2-C7/G34, G29, G35, G36 and G10 have no open dependencies.
+Magic Wand refresh (2026-12-10, user-approved): ranking criteria unchanged (retire Fortran risk early, land on `main` soon, minimize gate load). G20 (orchestration 34) and G38 (PR #3 merge of `feat/energy-balance`, `aa8c6ca`) are complete. New candidate G39 (fix the pre-existing `allocation_contract` counting-allocator flake logged in `STATE_34.md`) is circled for its zero-gate, workspace-wide stability leverage. G22.2-C7 (with G34 folded in, including `feat/energy-balance` cleanup) remains the parallel no-code track.
+
+Dependency graph (2026-12-10): `G39 -> [G27, G30, G29, G35, G36]` (soft; removes intermittent `cargo test --workspace` failures during orchestration waves). `G22.2-C7/G34`, `G27`, `G30`, `G29`, `G35`, `G36`, and `G10` have no open hard dependencies.
+
+Orchestration 35 closeout (2026-12-11): **G27**, **G30**, **G29**, and **G35** are marked complete under [EXECUTION_PLAN_35.md](EXECUTION_PLAN_35.md) (see [STATE_35.md](STATE_35.md)). Remaining open items: `G22.2-C7` (with `G34`), `G36`, `G10`, and the deferred pool.
 
 Previous dependency graph (2026-11-24): `G32 -> [G20, G30]` (soft; clean base on `main`). G25 is complete (orchestration 33), which satisfies G20's hard dependency. G22.2-C7, G27, G29, G30 and G31 have no open dependencies.
 
 ## Circled Goal (Active)
 
-- **[G22.2-C7]** (parallel, no code) Cleanup. The `planning/STATE_29.md` rows for 29.3.3 and 29.4.x are corrected from pending. Stale worktrees (`git worktree list`, 94 lines on 2026-12-07) and unmerged task branches (62 not merged into `main` on 2026-12-07) are resolved after each is checked for unmerged work. The failed-trial output in `.development/29.4.1/runs/B` (1.5 GB) and `.development/29.3.3/quarantine/` (16 KB) is removed. Includes G34.
+- **[G22.2-C7]** (parallel, no code) Cleanup. The `planning/STATE_29.md` rows for 29.3.3 and 29.4.x are corrected from pending. Stale worktrees (`git worktree list`, 101 lines on 2026-12-10) and unmerged/merged task branches (including `feat/energy-balance`) are resolved after each is checked for unmerged work. The failed-trial output in `.development/29.4.1/runs/B` (1.5 GB) and `.development/29.3.3/quarantine/` (16 KB) is removed. Includes G34.
   - Why now: touches no code and reduces noise for every later orchestration.
   - Gate: a read-only report comes first. Any `rm`, `git worktree remove` or branch deletion needs explicit user approval.
 
 ## Sequenced Goals (Dependency DAG)
 
-- **[G34]** Local repository state matches the remote: local `main` is fast-forwarded to `origin/main` (done 2026-12-07, `d1a2a18`) and the merged `feat/tlevel-head-end-flux` branch is deleted.
-  - Depends on: none. Folded into G22.2-C7; the branch deletion follows its approval gate.
-
-- **[G27]** A met discrimination entry (vapor fields nonzero for `vapor_met_bare_soil_on`) is approved and added to `criteria.json`.
-  - Gate: D-9. A user-approved criteria edit and the hash-pin updates (as in 31.2.3).
-  - Depends on: none. Feeds G20 (soft): a discriminating met fixture strengthens the energy-balance evidence.
-
-- **[G30]** A legacy input-deck reader and CLI run a supported HYDRUS case end to end from its input files (roadmap M10 groundwork). Start with the met vapor case and the M4 water cases.
-  - Why sequenced: no goal waits on it and its scope is large. Starting after G20 lets the supported met case include the energy balance. Reconsider earlier if user-facing capability becomes a ranking criterion.
-  - Depends on: G20 (soft).
+- **[G34]** Local repository state matches the remote: local `main` is fast-forwarded to `origin/main` (done 2026-12-10, `aa8c6ca`) and merged feature branches (`feat/tlevel-head-end-flux`, `feat/energy-balance`) are deleted.
+  - Depends on: none. Folded into G22.2-C7; branch deletions follow its approval gate.
 
 ## Independent Backlog
-
-- **[G29]** Hysteresis (roadmap M7, Lenhard) is contracted and implemented with rollback-safe reversal state and drainage/imbibition fixtures.
-  - Why backlog: large new capability, orthogonal to the met and energy chain. Its entry evidence (M4 rollback and history contract) already exists.
-
-- **[G35]** Dual porosity (roadmap M8) is contracted and implemented: mobile/immobile water and transfer, dual-porosity balance and rollback, kept distinct from Durner bimodal retention and the rejected dual-permeability model.
-  - Why backlog: large new capability with no downstream goal waiting on it. Its entry evidence (validated single-domain water state) exists. Added 2026-12-07; previously on the roadmap only.
 
 - **[G36]** The vapor water-flux forms accepted but not implemented in [M6_VAPOR_COVERAGE.md](master/M6_VAPOR_COVERAGE.md) are implemented with fixtures: prescribed-flux lower with a fixed-head upper (the reverse pair), and single prescribed-flux lower with a fixed-head or free-drainage partner.
   - Why backlog: low leverage; no case or goal requests them yet.
@@ -63,6 +53,24 @@ Previous dependency graph (2026-11-24): `G32 -> [G20, G30]` (soft; clean base on
   - Trigger (ADR 0022): a request for adaptive dt on the met path, or a met case that fails parity.
 
 ## Completed
+
+- **[G35]** Dual porosity (roadmap M8, `iDualPor = 1, 2`) is contracted, implemented, and accepted with rollback-safe immobile storage, total-system mass balance, and frozen Gate DP-1 Option A parity bounds across all 7 pinned Fortran fixtures (`dp_1..dp_7`), keeping Durner (`iModel = 5`), dual-permeability (`iModel = 8`), and cross-physics combinations rejected with typed errors.
+  - Result (2026-12-11): **complete with documented exceptions** (orchestration 35, Gate DP-1 Option A). Acceptance: [M8_DUAL_POROSITY_ACCEPTANCE.md](master/M8_DUAL_POROSITY_ACCEPTANCE.md); contract: [M8_DUAL_POROSITY_CONTRACT.md](master/M8_DUAL_POROSITY_CONTRACT.md); measurement: [M8_DUAL_POROSITY_MEASUREMENT.md](master/M8_DUAL_POROSITY_MEASUREMENT.md); decision: [ADR 0026](../docs/decisions/0026-water-only-dual-porosity-with-immobile-storage-rollback.md); criteria: [dual_porosity_fortran/criteria.json](../reference/dual_porosity_fortran/criteria.json).
+
+- **[G29]** Water-only hysteresis (roadmap M7, `iHyst = 1, 2, 3`, `iKappa = ±1`) is contracted and implemented with rollback-safe reversal state and pinned drainage/imbibition Fortran fixtures.
+  - Result (2026-12-11): **complete** (orchestration 35). Contract: [M7_HYSTERESIS_CONTRACT.md](master/M7_HYSTERESIS_CONTRACT.md); measurement: [M7_HYSTERESIS_MEASUREMENT.md](master/M7_HYSTERESIS_MEASUREMENT.md); decision: [ADR 0025](../docs/decisions/0025-water-only-hysteresis-with-rollback-safe-reversal-state.md).
+
+- **[G30]** Legacy input-deck reader (`hydrus_core::deck`) and zero-dependency CLI (`hydrus-cli`) run supported M4 water and M6 heat/vapor/met/energy-balance case directories end to end from their input files (roadmap M10 groundwork).
+  - Result (2026-12-11): **complete with documented exceptions** (orchestration 35). Acceptance: [M10_DECK_CLI_ACCEPTANCE.md](master/M10_DECK_CLI_ACCEPTANCE.md); contract: [M10_DECK_CLI_CONTRACT.md](master/M10_DECK_CLI_CONTRACT.md).
+
+- **[G27]** A met vapor-discrimination entry (`vapor_met_bare_soil_on` nonzero vapor fields) is specified and closed under Gate D-9 (`criteria.json` v11).
+  - Result (2026-12-11): **complete** (orchestration 35). Proposal: [M6_VAPOR_G27_PROPOSAL.md](master/M6_VAPOR_G27_PROPOSAL.md); criteria: [vapor_fortran/criteria.json](../reference/vapor_fortran/criteria.json).
+
+- **[G39]** `allocation_contract::fixed_size_steps_allocate_nothing_after_setup` counts allocations only on the test thread (isolated from harness/sibling threads) and passes deterministically under parallel `cargo test --workspace`.
+  - Result (2026-12-10): **complete**. Scoped `CountingAllocator` in `crates/hydrus-core/tests/allocation_contract.rs` to `thread_local!` `Cell`s with a `CountingGuard` helper and added `counting_allocator_ignores_other_threads`.
+
+- **[G38]** PR #3 (`feat/energy-balance`, carrying G20 and the approved review fixes through `9b960fa`) is merged into `main` and local `main` is fast-forwarded to `origin/main`.
+  - Result (2026-12-10): **complete**. Merged as PR #3 (`aa8c6ca`); local `main` fast-forwarded on 2026-12-10.
 
 - **[G20]** Surface energy balance (`lEnBal`) is supported on the met path for the contracted selection: bare soil, `lMetDaily=f`, `iRadiation=1`, `iSunSh=0`, vapor on, fixed-head lower boundary.
   - Result (2026-12-08): **complete** (orchestration 34). Acceptance [M6_ENERGY_BALANCE_ACCEPTANCE.md](master/M6_ENERGY_BALANCE_ACCEPTANCE.md); contract [M6_ENERGY_BALANCE_CONTRACT.md](master/M6_ENERGY_BALANCE_CONTRACT.md). Plan [EXECUTION_PLAN_34.md](EXECUTION_PLAN_34.md), board [STATE_34.md](STATE_34.md).

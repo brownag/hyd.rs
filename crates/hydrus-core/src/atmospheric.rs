@@ -2,7 +2,10 @@
 use crate::forcing::{AtmosphericRates, ForcingSchedule, VaporAtmosphericCoupling};
 use crate::heat::vapor::water::{vapor_upper_flux_row, VaporWaterRowsInput};
 use crate::heat::vapor::{VaporWaterContext, VaporWaterTrial};
-use crate::hydraulics::{BoundaryCondition, BoundaryRow};
+use crate::hydraulics::{
+    evaluate_kool_parker_node, evaluate_lenhard_node, BoundaryCondition, BoundaryRow, Evaluation,
+    HysteresisState,
+};
 use crate::water_solver::solve_vapor_water_trial;
 use crate::water_state::validate_finite;
 use crate::UpperBoundary;
@@ -79,6 +82,66 @@ pub fn advance_atmospheric_step<'a>(
     }
     report.accepted_time = state.time();
     Ok(report)
+}
+
+/// Advances one atmospheric step without retaining a surface water layer (`WLayer = false`),
+/// treating any excess positive surface storage as immediate runoff (`ponded_depth` is reset to `0.0`
+/// after step acceptance) and applying the `SetBC` (`TIME.FOR:134-142`) unsaturated reset
+/// (`-0.01 * x_conv`) when switching from positive-head infiltration ponding to evaporative demand.
+pub fn advance_atmospheric_step_with_runoff<'a>(
+    state: &mut WaterState,
+    workspace: &'a mut WaterWorkspace,
+    input: WaterStepInput<'_>,
+    policy: WaterStepPolicy,
+    schedule: &ForcingSchedule<'_>,
+    x_conv: f64,
+) -> Result<WaterStepReport<'a>, WaterStepError> {
+    if !x_conv.is_finite() || x_conv <= 0.0 {
+        return Err(WaterStepError::InvalidForcing {
+            name: "x_conv",
+            reason: "must be finite and positive",
+        });
+    }
+    let (_, rates) = clip_to_next_event(
+        state.atmospheric.event_cursor,
+        state.time(),
+        input,
+        schedule,
+    )?;
+    let demand = net_flux(rates);
+    let top = state.heads.len() - 1;
+    let saved = if demand < 0.0
+        && ((state.atmospheric.upper_mode == UpperBoundaryMode::PondedHead
+            && state.heads[top] >= 0.0)
+            || state.heads[top] > 0.0)
+    {
+        let prev = (
+            state.heads[top],
+            state.atmospheric.upper_mode,
+            state.atmospheric.ponded_depth,
+        );
+        state.heads[top] = -0.01 * x_conv;
+        state.atmospheric.upper_mode = UpperBoundaryMode::AtmosphericFlux;
+        Some(prev)
+    } else {
+        None
+    };
+
+    match advance_atmospheric_step(state, workspace, input, policy, schedule) {
+        Ok(mut report) => {
+            state.atmospheric.ponded_depth = 0.0;
+            report.accepted_time = state.time();
+            Ok(report)
+        }
+        Err(err) => {
+            if let Some((head, mode, ponded)) = saved {
+                state.heads[top] = head;
+                state.atmospheric.upper_mode = mode;
+                state.atmospheric.ponded_depth = ponded;
+            }
+            Err(err)
+        }
+    }
 }
 
 /// Validates the forcing cursor, clips the target to the next event and picks the active rates.
@@ -252,6 +315,53 @@ fn top_flux(
         + workspace.trial_sink[top] * dx / 2.0
 }
 
+fn evaluate_node_for_top_flux(
+    workspace: &WaterWorkspace,
+    state: &WaterState,
+    input: WaterStepInput<'_>,
+    node: usize,
+) -> Result<Evaluation, WaterStepError> {
+    let mat_idx = input.mesh.material_indices()[node];
+    let head = workspace.trial_heads[node];
+    match state.hysteresis() {
+        None => Ok(input.materials[mat_idx].evaluate(head)?),
+        Some(HysteresisState::KoolParker(_)) => {
+            let params = input.materials[mat_idx].hysteresis_parameters().ok_or(
+                WaterStepError::InvalidState {
+                    reason: "hysteretic water state requires hysteretic materials",
+                },
+            )?;
+            let Some(HysteresisState::KoolParker(kp)) = workspace.trial_hysteresis.as_ref() else {
+                return Err(WaterStepError::InvalidWorkspace {
+                    reason: "expected Kool-Parker workspace buffers",
+                });
+            };
+            Ok(evaluate_kool_parker_node(
+                params,
+                kp.mode(),
+                kp.kappa()[node],
+                kp.a_th_s()[node],
+                kp.th_rr()[node],
+                kp.a_ks()[node],
+                kp.con_r()[node],
+                workspace.pre_solve_heads[node],
+                head,
+            )?)
+        }
+        Some(HysteresisState::Lenhard(len)) => {
+            let params = input.materials[mat_idx].hysteresis_parameters().ok_or(
+                WaterStepError::InvalidState {
+                    reason: "hysteretic water state requires hysteretic materials",
+                },
+            )?;
+            let node_state = len.node(node).ok_or(WaterStepError::InvalidState {
+                reason: "hysteresis node index out of bounds",
+            })?;
+            Ok(evaluate_lenhard_node(params, &node_state, head, state.heads[node])?.evaluation)
+        }
+    }
+}
+
 fn top_flux_for_heads(
     workspace: &WaterWorkspace,
     state: &WaterState,
@@ -260,10 +370,8 @@ fn top_flux_for_heads(
 ) -> Result<f64, WaterStepError> {
     let top = workspace.node_count() - 1;
     let previous = top - 1;
-    let top_evaluation =
-        input.materials[input.mesh.material_indices()[top]].evaluate(workspace.trial_heads[top])?;
-    let previous_evaluation = input.materials[input.mesh.material_indices()[previous]]
-        .evaluate(workspace.trial_heads[previous])?;
+    let top_evaluation = evaluate_node_for_top_flux(workspace, state, input, top)?;
+    let previous_evaluation = evaluate_node_for_top_flux(workspace, state, input, previous)?;
     if !top_evaluation.theta.is_finite()
         || !top_evaluation.conductivity.is_finite()
         || !previous_evaluation.conductivity.is_finite()
@@ -942,6 +1050,169 @@ mod tests {
             .unwrap();
         assert_eq!(plan.mode, Head);
         assert_eq!(plan.condition, BoundaryCondition::Dirichlet { value: -3.0 });
+    }
+
+    #[test]
+    fn top_flux_for_heads_uses_active_hysteretic_evaluation_under_ponding() {
+        use crate::hydraulics::{
+            HysteresisMode, HystereticVanGenuchtenModel, HystereticVanGenuchtenParameters,
+            InitialBranch, VanGenuchtenParameters,
+        };
+
+        let drying = VanGenuchtenParameters::new(0.08, 0.43, 0.025, 1.8, 1.5).unwrap();
+        let params = HystereticVanGenuchtenParameters::new(drying, 0.36, 0.05, 1.5).unwrap();
+        let model = HystereticVanGenuchtenModel::new(params).unwrap();
+        let materials: [&dyn HydraulicModel; 1] = [&model];
+        let mesh = mesh();
+        let sink = [0.0; 3];
+        let heads = vec![-200.0, -100.0, -50.0];
+        let (hyst, init_theta) = HysteresisState::new_lenhard_with_initial_theta(
+            InitialBranch::Drying,
+            &heads,
+            &[0, 0, 0],
+            &[&params],
+        )
+        .unwrap();
+        let state = WaterState::new(0.0, heads, init_theta)
+            .unwrap()
+            .with_hysteresis(hyst)
+            .unwrap();
+        let mut workspace =
+            WaterWorkspace::with_hysteresis(3, 4, HysteresisMode::LenhardEntrappedAir).unwrap();
+        workspace.snapshot(&state).unwrap();
+        workspace.trial_heads.copy_from_slice(&[-200.0, -10.0, 0.0]);
+
+        let inp = input(
+            &mesh,
+            &materials,
+            &sink,
+            UpperBoundary::Atmospheric { critical_head: 0.0 },
+        );
+        let flux = top_flux_for_heads(&workspace, &state, inp, 0.1).unwrap();
+
+        let HysteresisState::Lenhard(ref len) = state.hysteresis().unwrap() else {
+            panic!("expected Lenhard state");
+        };
+        let top_eval = evaluate_lenhard_node(&params, &len.node(2).unwrap(), 0.0, -50.0)
+            .unwrap()
+            .evaluation;
+        let prev_eval = evaluate_lenhard_node(&params, &len.node(1).unwrap(), -10.0, -100.0)
+            .unwrap()
+            .evaluation;
+        let expected_lenhard =
+            0.5 * (top_eval.conductivity + prev_eval.conductivity) * ((0.0 - (-10.0)) / 1.0 + 1.0)
+                + (top_eval.theta - state.water_contents()[2]) * 1.0 / (2.0 * 0.1);
+        assert!((flux - expected_lenhard).abs() <= 1.0e-14);
+
+        let top_dry = model.evaluate(0.0).unwrap();
+        let prev_dry = model.evaluate(-10.0).unwrap();
+        let dry_flux =
+            0.5 * (top_dry.conductivity + prev_dry.conductivity) * ((0.0 - (-10.0)) / 1.0 + 1.0)
+                + (top_dry.theta - state.water_contents()[2]) * 1.0 / (2.0 * 0.1);
+        assert!((flux - dry_flux).abs() > 0.5);
+    }
+
+    #[test]
+    fn atmospheric_step_with_runoff_clears_ponding_and_rolls_back_on_error() {
+        use crate::{ForcingEvent, ForcingUnits};
+
+        let mesh = mesh();
+        let model = LinearModel;
+        let materials: [&dyn HydraulicModel; 1] = [&model];
+        let sink = [0.0; 3];
+        let mut inp = input(
+            &mesh,
+            &materials,
+            &sink,
+            UpperBoundary::Atmospheric { critical_head: 0.1 },
+        );
+        inp.lower = LowerBoundaryMode::PrescribedFlux { flux: 0.0 };
+        inp.timestep = 1.0;
+        inp.target_time = 1.0;
+
+        let schedule = ForcingSchedule::new(
+            AtmosphericRates {
+                precipitation: 1.0,
+                evaporation: 0.0,
+            },
+            vec![ForcingEvent {
+                time: 1.0,
+                rates: AtmosphericRates {
+                    precipitation: 0.0,
+                    evaporation: 0.2,
+                },
+            }],
+            ForcingUnits {
+                time: "hour",
+                water_depth_rate: "cm/hour",
+            },
+        )
+        .unwrap();
+
+        let mut state = WaterState::new(0.0, vec![0.0; 3], vec![0.2; 3]).unwrap();
+        let mut workspace = WaterWorkspace::with_transition_capacity(3, 8).unwrap();
+        let policy = WaterStepPolicy {
+            max_iterations: 8,
+            head_tolerance: 1.0e-8,
+            water_tolerance: 1.0e-8,
+            minimum_timestep: 1.0e-4,
+            retry_factor: 2.0,
+            minimum_pivot: 1.0e-12,
+        };
+
+        let r1 = advance_atmospheric_step_with_runoff(
+            &mut state,
+            &mut workspace,
+            inp,
+            policy,
+            &schedule,
+            100.0,
+        )
+        .unwrap();
+        assert_eq!(
+            state.atmospheric().upper_mode,
+            UpperBoundaryMode::PondedHead
+        );
+        assert_eq!(state.atmospheric().ponded_depth, 0.0);
+        assert!(r1.balance.surface_storage_change > 0.0);
+
+        // Evaporation step fails if max_iterations is too tight, restoring pre-reset head/mode.
+        inp.target_time = 2.0;
+        inp.upper = UpperBoundary::Atmospheric {
+            critical_head: -1000.0,
+        };
+        let before_err = state.clone();
+        let strict = WaterStepPolicy {
+            max_iterations: 1,
+            minimum_timestep: 1.1,
+            ..policy
+        };
+        assert!(advance_atmospheric_step_with_runoff(
+            &mut state,
+            &mut workspace,
+            inp,
+            strict,
+            &schedule,
+            100.0,
+        )
+        .is_err());
+        assert_eq!(state, before_err);
+
+        // With normal policy, switching from ponded infiltration to evaporation succeeds.
+        advance_atmospheric_step_with_runoff(
+            &mut state,
+            &mut workspace,
+            inp,
+            policy,
+            &schedule,
+            100.0,
+        )
+        .unwrap();
+        assert_eq!(
+            state.atmospheric().upper_mode,
+            UpperBoundaryMode::AtmosphericFlux
+        );
+        assert_eq!(state.atmospheric().ponded_depth, 0.0);
     }
 
     mod vapor_switch {

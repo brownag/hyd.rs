@@ -62,7 +62,9 @@ use hydrus_core::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-const CRITERIA_SHA256: &str = "48b2b5fa802d3c507df7a044110fe88571682f8ddbe9c2139925f25bb462b7a9";
+#[path = "support/vapor_criteria.rs"]
+mod vapor_criteria;
+use vapor_criteria::CRITERIA_SHA256;
 const X_CONV: f64 = 100.0; // INPUT.FOR:190 (cm)
 const T_CONV: f64 = 1.0 / 3600.0; // INPUT.FOR:197 (hours)
 const MINIMUM_PIVOT: f64 = 1e-12;

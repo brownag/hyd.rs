@@ -57,6 +57,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hydrus-cli"
+version = "0.1.0"
+dependencies = [
+ "hydrus-core",
+]
+
+[[package]]
 name = "hydrus-core"
 version = "0.1.0"
 dependencies = [

@@ -366,6 +366,8 @@ class DiscriminationTests(Base):
             on["temperature_c"][1][0] += 1.0
             out[f"{base}_on"] = on
             out[f"{base}_off"] = fixture(f"{base}_off", available=False)
+        # criteria v11 (35.2.1): met vapor discrimination case
+        out["vapor_met_bare_soil_on"] = fixture("vapor_met_bare_soil_on", vapor=vapor)
         return out
 
     def disc(self, fixtures):

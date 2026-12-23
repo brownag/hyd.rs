@@ -1,0 +1,235 @@
+{
+ "approved_at": "2026-12-11",
+ "approved_by": "user (repository owner)",
+ "cases": [
+  "dp_1_model6_wetting",
+  "dp_2_model6_drainage",
+  "dp_3_model6_zero_exchange",
+  "dp_4_model7_head_exchange",
+  "dp_5_model7_kssim_zero",
+  "dp_6_initw_layered",
+  "dp_7_retry_step"
+ ],
+ "contract_path": "planning/master/M8_DUAL_POROSITY_CONTRACT.md",
+ "contract_sha256": "c23a78100de2b0e7bc9c5565b1f8770c70575e67bfa576b67f231f70ec34d17c",
+ "executable_sha256": "6d5c4137ce5281854a8a2f1f3eae7a401686404f4caf06b925f573fe2aca5f50",
+ "gate": "Gate DP-1 (Option A)",
+ "measurement_report": "planning/master/M8_DUAL_POROSITY_MEASUREMENT.md",
+ "modes": {
+  "adaptive": {
+   "balance": {
+    "bot_flux_shift": {
+     "absolute": 0.09,
+     "assumptions": [
+      "adaptive mode at printed BALANCE.OUT times; uses Shift-reconstructed Dirichlet flux where static Dirichlet BCs apply"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "top_flux_shift": {
+     "absolute": 0.09,
+     "assumptions": [
+      "adaptive mode at printed BALANCE.OUT times; uses Shift-reconstructed Dirichlet flux where static Dirichlet BCs apply"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "w_volume": {
+     "absolute": 0.015,
+     "assumptions": [
+      "adaptive mode across dp_1..dp_7 at printed BALANCE.OUT times"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    },
+    "w_volume_im": {
+     "absolute": 0.015,
+     "assumptions": [
+      "adaptive mode across dp_1..dp_7 at printed BALANCE.OUT times"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    }
+   },
+   "nod_inf": {
+    "flux_shift": {
+     "absolute": 0.09,
+     "assumptions": [
+      "adaptive mode across dp_1..dp_7; uses post-solve WATFLOW.FOR Shift Dirichlet boundary flux reconstruction where static Dirichlet BCs apply"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "head": {
+     "absolute": 2.5,
+     "assumptions": [
+      "adaptive mode across dp_1..dp_7; pass rule: |rust - ref| <= max(absolute, relative * |ref|)"
+     ],
+     "relative": 0.07,
+     "rule": "max_abs_or_rel_ref",
+     "unit": "cm"
+    },
+    "immobile_moisture": {
+     "absolute": 0.0035,
+     "assumptions": [
+      "adaptive mode across dp_1..dp_7"
+     ],
+     "rule": "abs",
+     "unit": "cm3/cm3"
+    },
+    "mobile_moisture": {
+     "absolute": 0.004,
+     "assumptions": [
+      "adaptive mode across dp_1..dp_7"
+     ],
+     "rule": "abs",
+     "unit": "cm3/cm3"
+    },
+    "w_trans": {
+     "absolute": 0.009,
+     "assumptions": [
+      "adaptive mode across dp_1..dp_7"
+     ],
+     "rule": "abs",
+     "unit": "1/h"
+    }
+   }
+  },
+  "replay": {
+   "balance": {
+    "bot_flux_shift": {
+     "absolute": 0.09,
+     "assumptions": [
+      "replay mode at printed BALANCE.OUT times; uses Shift-reconstructed Dirichlet flux where static Dirichlet BCs apply"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "top_flux_shift": {
+     "absolute": 0.09,
+     "assumptions": [
+      "replay mode at printed BALANCE.OUT times; uses Shift-reconstructed Dirichlet flux where static Dirichlet BCs apply"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "w_volume": {
+     "absolute": 0.01,
+     "assumptions": [
+      "replay mode across dp_1..dp_7 at printed BALANCE.OUT times"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    },
+    "w_volume_im": {
+     "absolute": 0.006,
+     "assumptions": [
+      "replay mode across dp_1..dp_7 at printed BALANCE.OUT times"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    }
+   },
+   "nod_inf": {
+    "flux_shift": {
+     "absolute": 0.09,
+     "assumptions": [
+      "replay mode across dp_1..dp_7; uses post-solve WATFLOW.FOR Shift Dirichlet boundary flux reconstruction where static Dirichlet BCs apply"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "head": {
+     "absolute": 0.5,
+     "assumptions": [
+      "replay mode across dp_1..dp_7; pass rule: |rust - ref| <= max(absolute, relative * |ref|)"
+     ],
+     "relative": 0.06,
+     "rule": "max_abs_or_rel_ref",
+     "unit": "cm"
+    },
+    "immobile_moisture": {
+     "absolute": 0.0025,
+     "assumptions": [
+      "replay mode across dp_1..dp_7"
+     ],
+     "rule": "abs",
+     "unit": "cm3/cm3"
+    },
+    "mobile_moisture": {
+     "absolute": 0.0035,
+     "assumptions": [
+      "replay mode across dp_1..dp_7"
+     ],
+     "rule": "abs",
+     "unit": "cm3/cm3"
+    },
+    "w_trans": {
+     "absolute": 0.006,
+     "assumptions": [
+      "replay mode across dp_1..dp_7"
+     ],
+     "rule": "abs",
+     "unit": "1/h"
+    }
+   },
+   "t_level": {
+    "cum_wtrans": {
+     "absolute": 0.0001,
+     "assumptions": [
+      "replay mode across dp_1..dp_7; pass rule: |rust - ref| <= max(absolute, relative * peak_ref)"
+     ],
+     "relative": 0.03,
+     "rule": "max_abs_or_rel_peak_ref",
+     "unit": "cm"
+    },
+    "h_top": {
+     "absolute": 0.5,
+     "assumptions": [
+      "replay mode across dp_1..dp_7; pass rule: |rust - ref| <= max(absolute, relative * |ref|)"
+     ],
+     "relative": 0.06,
+     "rule": "max_abs_or_rel_ref",
+     "unit": "cm"
+    },
+    "v_bot_shift_non_retried": {
+     "absolute": 0.05,
+     "assumptions": [
+      "replay mode across non-retried cases (dp_1, dp_3..dp_7); uses Shift-reconstructed Dirichlet flux where FixedHead lower BC applies"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "v_bot_shift_retried_step1": {
+     "absolute": 1.0,
+     "assumptions": [
+      "replay mode for dp_2_model6_drainage, where step-1 Rust EpsH Picard retry (retries=8) causes transient v_bot_shift delta (0.734 cm/h at step 1, decaying in subsequent steps)"
+     ],
+     "cases": [
+      "dp_2_model6_drainage"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "v_top_shift": {
+     "absolute": 0.05,
+     "assumptions": [
+      "replay mode across dp_1..dp_7; uses Shift-reconstructed Dirichlet flux where UpperBoundary::Head applies"
+     ],
+     "rule": "abs",
+     "unit": "cm/h"
+    },
+    "volume": {
+     "absolute": 0.025,
+     "assumptions": [
+      "replay mode across dp_1..dp_7 (mobile + immobile total profile water volume)"
+     ],
+     "rule": "abs",
+     "unit": "cm"
+    }
+   }
+  }
+ },
+ "revision_note": "v1 (2026-12-11, task 35.12.1): freezes Gate DP-1 Option A approved bounds verbatim from planning/master/M8_DUAL_POROSITY_MEASUREMENT.md across all 7 cases dp_1..dp_7 in replay and adaptive modes with Shift-reconstructed Dirichlet boundary flux checks.",
+ "schema_version": "dual-porosity-criteria-v1"
+}

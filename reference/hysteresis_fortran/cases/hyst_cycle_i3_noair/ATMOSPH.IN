@@ -1,0 +1,14 @@
+Pcp_File_Version=4
+*** BLOCK I: ATMOSPHERIC INFORMATION ***********************************
+MaxAL
+3
+DailyVar SinusVar lLAI lBCCycles lInterc
+f f f f f
+hCritS
+0
+tAtm Prec rSoil rRoot hCritA rB hB ht
+4.0 0.35 0.0 0 100000.0 0 0 0
+10.0 0.0 0.1 0 100000.0 0 0 0
+15.0 0.35 0.0 0 100000.0 0 0 0
+end
+*** END OF INPUT FILE 'ATMOSPH.IN' *************************************

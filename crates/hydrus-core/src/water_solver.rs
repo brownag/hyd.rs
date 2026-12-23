@@ -11,10 +11,12 @@ use crate::heat::vapor::{
     VaporBoundaryPair, VaporError, VaporPrimitiveInput, VaporWaterContext, VaporWaterTrial,
 };
 use crate::hydraulics::{
-    arithmetic_face_conductivity, geometric_face_conductivity, nodal_control_volume_width,
-    solve_tridiagonal_in_place, transform_boundary_row, BoundaryCondition, BoundaryRow,
-    BoundaryRowLocation, FaceAveraging, HydraulicModel, Mesh1D, PivotDiagnostics, ResetRow,
-    ResetRowInput,
+    arithmetic_face_conductivity, commit_lenhard_node, evaluate_dual_porosity_into,
+    evaluate_kool_parker_node, evaluate_lenhard_node, geometric_face_conductivity,
+    nodal_control_volume_width, solve_tridiagonal_in_place, transform_boundary_row,
+    update_kool_parker_node, BoundaryCondition, BoundaryRow, BoundaryRowLocation,
+    DualPorosityMaterial, DualPorosityMode, FaceAveraging, HydraulicModel, HysteresisMode,
+    HysteresisState, InitialBranch, Mesh1D, PivotDiagnostics, ResetRow, ResetRowInput,
 };
 use crate::lower_boundary::{LowerBoundaryMode, LowerTrial};
 use crate::root_uptake::RootUptakeInput;
@@ -25,6 +27,8 @@ use crate::{WaterState, WaterStepError, WaterWorkspace};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WaterProductConfig {
     hydraulic_model: crate::HydraulicModelSelector,
+    hysteresis: Option<(HysteresisMode, InitialBranch)>,
+    dual_porosity: Option<DualPorosityMode>,
 }
 
 impl WaterProductConfig {
@@ -37,7 +41,188 @@ impl WaterProductConfig {
                 value: domain_count,
             });
         }
-        Ok(Self { hydraulic_model })
+        Ok(Self {
+            hydraulic_model,
+            hysteresis: None,
+            dual_porosity: None,
+        })
+    }
+
+    /// Accepts single-domain `iModel=0` with optional water-only hysteresis (`iHyst=0..=3`, `iKappa=±1`).
+    pub fn new_with_hysteresis(
+        i_model: i32,
+        domain_count: usize,
+        i_hyst: i32,
+        i_kappa: i32,
+    ) -> Result<Self, WaterStepError> {
+        let base = Self::new(i_model, domain_count)?;
+        let hysteresis = match HysteresisMode::from_i32(i_hyst)? {
+            Some(mode) => Some((mode, InitialBranch::from_i32(i_kappa)?)),
+            None => None,
+        };
+        Ok(Self {
+            hydraulic_model: base.hydraulic_model,
+            hysteresis,
+            dual_porosity: None,
+        })
+    }
+
+    /// Accepts single-domain `iModel=0` with optional water-only dual porosity (`iDualPor=0, 1, 2`).
+    pub fn new_with_dual_porosity(
+        i_model: i32,
+        domain_count: usize,
+        i_dual_por: i32,
+    ) -> Result<Self, WaterStepError> {
+        let base = Self::new(i_model, domain_count)?;
+        let dual_porosity = DualPorosityMode::from_i_dual_por(i_dual_por)?;
+        Ok(Self {
+            hydraulic_model: base.hydraulic_model,
+            hysteresis: None,
+            dual_porosity,
+        })
+    }
+
+    /// Validates `iModel`, `domain_count`, `iHyst`/`iKappa`, and `iDualPor` together, rejecting
+    /// hysteresis + dual-porosity combinations with a typed error.
+    pub fn new_with_physics(
+        i_model: i32,
+        domain_count: usize,
+        i_hyst: i32,
+        i_kappa: i32,
+        i_dual_por: i32,
+    ) -> Result<Self, WaterStepError> {
+        let base = Self::new_with_hysteresis(i_model, domain_count, i_hyst, i_kappa)?;
+        let dual_porosity = DualPorosityMode::from_i_dual_por(i_dual_por)?;
+        if base.hysteresis.is_some() && dual_porosity.is_some() {
+            return Err(WaterStepError::UnsupportedConfiguration {
+                name: "hysteresis_with_dual_porosity",
+                value: usize::try_from(i_dual_por).unwrap_or(1),
+            });
+        }
+        Ok(Self {
+            hydraulic_model: base.hydraulic_model,
+            hysteresis: base.hysteresis,
+            dual_porosity,
+        })
+    }
+
+    /// Rejects cross-physics combinations when hysteresis or dual porosity is active (Plan 35 D-4).
+    pub fn with_cross_physics(
+        self,
+        chem: bool,
+        temp: bool,
+        vapor: bool,
+        meteo: bool,
+        dual_porosity: i32,
+    ) -> Result<Self, WaterStepError> {
+        if self.hysteresis.is_some() {
+            if chem {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "chem_with_hysteresis",
+                    value: 1,
+                });
+            }
+            if temp {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "temp_with_hysteresis",
+                    value: 1,
+                });
+            }
+            if vapor {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "vapor_with_hysteresis",
+                    value: 1,
+                });
+            }
+            if meteo {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "meteo_with_hysteresis",
+                    value: 1,
+                });
+            }
+            if dual_porosity != 0 {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "dual_porosity_with_hysteresis",
+                    value: usize::try_from(dual_porosity).unwrap_or(1),
+                });
+            }
+        }
+        if let Some(mode) = self.dual_porosity {
+            if chem {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "chem_with_dual_porosity",
+                    value: 1,
+                });
+            }
+            if temp {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "temp_with_dual_porosity",
+                    value: 1,
+                });
+            }
+            if vapor {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "vapor_with_dual_porosity",
+                    value: 1,
+                });
+            }
+            if meteo {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "meteo_with_dual_porosity",
+                    value: 1,
+                });
+            }
+            if dual_porosity != 0 && dual_porosity != mode.to_i_dual_por() {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "mismatched_dual_porosity",
+                    value: usize::try_from(dual_porosity).unwrap_or(1),
+                });
+            }
+        }
+        Ok(self)
+    }
+
+    /// Rejects unsupported coupled/non-isothermal/nonequilibrium flags when dual porosity is active.
+    pub fn with_dual_porosity_physics_flags(
+        self,
+        density: bool,
+        centrifugal: bool,
+        wt_dep: bool,
+        tau_w: f64,
+    ) -> Result<Self, WaterStepError> {
+        if !tau_w.is_finite() {
+            return Err(WaterStepError::NonFiniteInput { name: "tau_w" });
+        }
+        if tau_w < 0.0 {
+            return Err(WaterStepError::InvalidPolicy { name: "tau_w" });
+        }
+        if self.dual_porosity.is_some() {
+            if density {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "density_with_dual_porosity",
+                    value: 1,
+                });
+            }
+            if centrifugal {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "centrifugal_with_dual_porosity",
+                    value: 1,
+                });
+            }
+            if wt_dep {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "wt_dep_with_dual_porosity",
+                    value: 1,
+                });
+            }
+            if tau_w > 0.0 {
+                return Err(WaterStepError::UnsupportedConfiguration {
+                    name: "tau_w_with_dual_porosity",
+                    value: 1,
+                });
+            }
+        }
+        Ok(self)
     }
 
     pub fn hydraulic_model(self) -> crate::HydraulicModelSelector {
@@ -46,6 +231,18 @@ impl WaterProductConfig {
 
     pub fn domain_count(self) -> usize {
         1
+    }
+
+    pub fn hysteresis_mode(self) -> Option<HysteresisMode> {
+        self.hysteresis.map(|(mode, _)| mode)
+    }
+
+    pub fn initial_branch(self) -> Option<InitialBranch> {
+        self.hysteresis.map(|(_, branch)| branch)
+    }
+
+    pub fn dual_porosity_mode(self) -> Option<DualPorosityMode> {
+        self.dual_porosity
     }
 }
 
@@ -153,6 +350,10 @@ pub struct WaterBalance {
     pub absolute_residual: f64,
     /// `absolute_residual` when every balance term is zero; otherwise residual divided by term magnitude.
     pub normalized_residual: f64,
+    /// Mesh-integrated immobile-domain storage change per unit cross-sectional area (`0.0` when single-domain).
+    pub immobile_storage_change: f64,
+    /// Cumulative mobile-to-immobile transfer `WTransf * dt` over the accepted step (`0.0` when single-domain).
+    pub immobile_transfer: f64,
 }
 
 /// Accepted-step report; all values are finite on success.
@@ -173,6 +374,8 @@ pub struct WaterStepReport<'a> {
     pub balance: WaterBalance,
     /// Accepted soil water contents, one per node.
     pub water_contents: &'a [f64],
+    /// Accepted immobile-domain water contents, one per node, when dual porosity is active.
+    pub immobile_water_contents: Option<&'a [f64]>,
     /// Accepted face fluxes, `node_count + 1`, positive toward the upper boundary.
     pub face_fluxes: &'a [f64],
 }
@@ -185,6 +388,11 @@ impl<'a> WaterStepReport<'a> {
             water_contents: self.water_contents,
             face_fluxes: self.face_fluxes,
         }
+    }
+
+    /// Accepted immobile-domain water contents when dual porosity is active.
+    pub fn immobile_water_contents(&self) -> Option<&'a [f64]> {
+        self.immobile_water_contents
     }
 }
 
@@ -235,6 +443,18 @@ pub(crate) fn solve_vapor_water_trial(
     policy: WaterStepPolicy,
     context: VaporWaterContext<'_>,
 ) -> Result<VaporWaterTrial, WaterStepError> {
+    if state.hysteresis().is_some() {
+        return Err(WaterStepError::UnsupportedConfiguration {
+            name: "vapor_with_hysteresis",
+            value: 1,
+        });
+    }
+    if state.immobile_water_contents().is_some() {
+        return Err(WaterStepError::UnsupportedConfiguration {
+            name: "vapor_with_dual_porosity",
+            value: 1,
+        });
+    }
     context.old.validate()?;
     context
         .config
@@ -296,7 +516,7 @@ pub(crate) fn solve_vapor_water_trial(
     let mut dt = input.timestep.min(input.target_time - state.time);
     let mut retries = 0;
     loop {
-        candidate_workspace.snapshot(&candidate);
+        candidate_workspace.snapshot(&candidate)?;
         candidate_workspace
             .trial_heads
             .copy_from_slice(context.initial_heads);
@@ -696,8 +916,13 @@ fn advance_water_step_impl<'a>(
     let mut timestep = input.timestep.min(remaining);
     let mut retries = 0;
     loop {
-        workspace.snapshot(state);
-        match solve_trial(state, workspace, input, policy, timestep, atmospheric_rates)? {
+        workspace.snapshot(state)?;
+        let trial_result = if state.hysteresis.is_some() {
+            solve_hysteretic_trial(state, workspace, input, policy, timestep, atmospheric_rates)?
+        } else {
+            solve_trial(state, workspace, input, policy, timestep, atmospheric_rates)?
+        };
+        match trial_result {
             Some(trial) => {
                 let (next_ponded, upper_flux, soil_upper_flux) = match atmospheric_rates {
                     Some(_) => (
@@ -725,6 +950,17 @@ fn advance_water_step_impl<'a>(
                     trial.lower_boundary_flux,
                     soil_upper_flux.unwrap_or(input.upper.measured_flux().unwrap_or(0.0)),
                 )?;
+                if let (Some(accepted_hyst), Some(trial_hyst)) =
+                    (&mut state.hysteresis, &workspace.trial_hysteresis)
+                {
+                    accepted_hyst.copy_from(trial_hyst)?;
+                }
+                let has_immobile = if let Some(accepted_immobile) = &mut state.theta_immobile {
+                    accepted_immobile.copy_from_slice(&workspace.trial_immobile_water);
+                    true
+                } else {
+                    false
+                };
                 state.heads.copy_from_slice(&workspace.trial_heads);
                 state.water_contents.copy_from_slice(&workspace.trial_water);
                 let accepted_time = if timestep >= input.target_time - state.time {
@@ -761,11 +997,16 @@ fn advance_water_step_impl<'a>(
                         [..workspace.atmospheric_transition_count],
                     balance,
                     water_contents: &workspace.trial_water,
+                    immobile_water_contents: if has_immobile {
+                        Some(&workspace.trial_immobile_water)
+                    } else {
+                        None
+                    },
                     face_fluxes: &workspace.face_fluxes,
                 });
             }
             None => {
-                workspace.restore(state);
+                workspace.restore(state)?;
                 let remaining = input.target_time - state.time;
                 let next = (timestep / policy.retry_factor).min(remaining);
                 if next < policy.minimum_timestep {
@@ -795,6 +1036,59 @@ struct Trial {
     lower_boundary_flux: f64,
 }
 
+fn evaluate_dual_porosity_trial(
+    theta_immobile_old: &[f64],
+    state: &WaterState,
+    workspace: &mut WaterWorkspace,
+    input: WaterStepInput<'_>,
+    timestep: f64,
+) -> Result<(), WaterStepError> {
+    let count = workspace.node_count();
+    let coordinates = input.mesh.coordinates();
+    let material_indices = input.mesh.material_indices();
+    let first_params = input.materials[material_indices[0]]
+        .dual_porosity_parameters()
+        .ok_or(WaterStepError::InvalidState {
+            reason: "dual-porosity water state requires dual-porosity materials",
+        })?;
+    let mode = first_params.mode();
+    let h_crit_a = match input.upper {
+        UpperBoundary::Atmospheric { critical_head } => Some(critical_head),
+        UpperBoundary::Head { .. } | UpperBoundary::Flux { .. } => None,
+    };
+    let mut w_transf = 0.0_f32;
+    for node in 0..count {
+        let params = input.materials[material_indices[node]]
+            .dual_porosity_parameters()
+            .ok_or(WaterStepError::InvalidState {
+                reason: "dual-porosity water state requires dual-porosity materials",
+            })?;
+        let dp_mat = DualPorosityMaterial::new(*params)?;
+        evaluate_dual_porosity_into(
+            mode,
+            std::slice::from_ref(&dp_mat),
+            &[0],
+            &coordinates[node..=node],
+            &state.water_contents[node..=node],
+            &theta_immobile_old[node..=node],
+            &workspace.trial_heads[node..=node],
+            timestep,
+            if node + 1 == count { h_crit_a } else { None },
+            &mut workspace.trial_immobile_sink[node..=node],
+            &mut workspace.trial_immobile_water[node..=node],
+        )?;
+        if node >= 1 {
+            let dx = (coordinates[node] as f32) - (coordinates[node - 1] as f32);
+            w_transf += ((workspace.trial_immobile_sink[node - 1] as f32)
+                + (workspace.trial_immobile_sink[node] as f32))
+                / 2.0_f32
+                * dx;
+        }
+    }
+    workspace.trial_immobile_w_transf = f64::from(w_transf);
+    Ok(())
+}
+
 fn solve_trial(
     state: &WaterState,
     workspace: &mut WaterWorkspace,
@@ -808,6 +1102,9 @@ fn solve_trial(
     let mut soil_flux = 0.0;
     let mut atmospheric_exchange = 0.0;
     workspace.atmospheric_transition_count = 0;
+    if let Some(theta_immobile_old) = state.theta_immobile.as_deref() {
+        evaluate_dual_porosity_trial(theta_immobile_old, state, workspace, input, timestep)?;
+    }
     for iteration in 1..=policy.max_iterations {
         let (assembled_upper_mode, lower_boundary_flux) = assemble(
             workspace,
@@ -884,6 +1181,290 @@ fn solve_trial(
     Ok(None)
 }
 
+fn solve_hysteretic_trial(
+    state: &WaterState,
+    workspace: &mut WaterWorkspace,
+    input: WaterStepInput<'_>,
+    policy: WaterStepPolicy,
+    timestep: f64,
+    atmospheric_rates: Option<AtmosphericRates>,
+) -> Result<Option<Trial>, WaterStepError> {
+    let count = workspace.node_count();
+    let mut upper_mode = state.atmospheric.upper_mode;
+    let mut ponded_depth = state.atmospheric.ponded_depth;
+    let mut soil_flux = 0.0;
+    let mut atmospheric_exchange = 0.0;
+    workspace.atmospheric_transition_count = 0;
+
+    let mode = state
+        .hysteresis
+        .as_ref()
+        .ok_or(WaterStepError::InvalidState {
+            reason: "expected hysteretic water state",
+        })?
+        .mode();
+
+    for iteration in 1..=policy.max_iterations {
+        match mode {
+            HysteresisMode::KoolParkerRetention
+            | HysteresisMode::KoolParkerRetentionAndConductivity => {
+                let Some(HysteresisState::KoolParker(kp)) = workspace.trial_hysteresis.as_mut()
+                else {
+                    return Err(WaterStepError::InvalidWorkspace {
+                        reason: "expected Kool-Parker workspace buffers",
+                    });
+                };
+                for node in 0..count {
+                    let mat_idx = input.mesh.material_indices()[node];
+                    let params = input.materials[mat_idx].hysteresis_parameters().ok_or(
+                        WaterStepError::InvalidState {
+                            reason: "hysteretic water state requires hysteretic materials",
+                        },
+                    )?;
+                    let evaluation = evaluate_kool_parker_node(
+                        params,
+                        kp.mode(),
+                        kp.kappa()[node],
+                        kp.a_th_s()[node],
+                        kp.th_rr()[node],
+                        kp.a_ks()[node],
+                        kp.con_r()[node],
+                        workspace.pre_solve_heads[node],
+                        workspace.trial_heads[node],
+                    )?;
+                    if !evaluation.theta.is_finite()
+                        || !evaluation.conductivity.is_finite()
+                        || !evaluation.capacity.is_finite()
+                    {
+                        return Err(WaterStepError::NonFiniteDiagnostic);
+                    }
+                    workspace.evaluated_theta[node] = evaluation.theta;
+                    workspace.evaluated_conductivity[node] = evaluation.conductivity;
+                    workspace.evaluated_capacity[node] = evaluation.capacity;
+                    if iteration == 1 {
+                        kp.con_o[node] = evaluation.conductivity;
+                    }
+                }
+                // `WATFLOW.FOR:70-73`: run `Hyster` at `Iter == 2` (`iteration == 3`) after `SetMat`
+                // and before `Reset` assembly so the `Iter == 2` lag is preserved.
+                if iteration == 3 {
+                    let kp_mode = kp.mode;
+                    for node in 0..count {
+                        let mat_idx = input.mesh.material_indices()[node];
+                        let params = input.materials[mat_idx].hysteresis_parameters().ok_or(
+                            WaterStepError::InvalidState {
+                                reason: "hysteretic water state requires hysteretic materials",
+                            },
+                        )?;
+                        update_kool_parker_node(
+                            params,
+                            kp_mode,
+                            &mut kp.kappa[node],
+                            &mut kp.kappa_old[node],
+                            &mut kp.a_th_s[node],
+                            &mut kp.th_rr[node],
+                            &mut kp.a_ks[node],
+                            &mut kp.con_r[node],
+                            kp.con_o[node],
+                            state.heads[node],
+                            workspace.trial_water[node],
+                            state.water_contents[node],
+                            policy.water_tolerance,
+                        )?;
+                    }
+                }
+            }
+            HysteresisMode::LenhardEntrappedAir => {
+                let Some(HysteresisState::Lenhard(len)) = state.hysteresis.as_ref() else {
+                    return Err(WaterStepError::InvalidState {
+                        reason: "expected Lenhard hysteresis state",
+                    });
+                };
+                for node in 0..count {
+                    let mat_idx = input.mesh.material_indices()[node];
+                    let params = input.materials[mat_idx].hysteresis_parameters().ok_or(
+                        WaterStepError::InvalidState {
+                            reason: "hysteretic water state requires hysteretic materials",
+                        },
+                    )?;
+                    let node_state = len.node(node).ok_or(WaterStepError::InvalidState {
+                        reason: "hysteresis node index out of bounds",
+                    })?;
+                    let outcome = evaluate_lenhard_node(
+                        params,
+                        &node_state,
+                        workspace.trial_heads[node],
+                        state.heads[node],
+                    )?;
+                    let evaluation = outcome.evaluation;
+                    if !evaluation.theta.is_finite()
+                        || !evaluation.conductivity.is_finite()
+                        || !evaluation.capacity.is_finite()
+                    {
+                        return Err(WaterStepError::NonFiniteDiagnostic);
+                    }
+                    workspace.evaluated_theta[node] = evaluation.theta;
+                    workspace.evaluated_conductivity[node] = evaluation.conductivity;
+                    workspace.evaluated_capacity[node] = evaluation.capacity;
+                }
+            }
+        }
+
+        let (assembled_upper_mode, lower_boundary_flux) = assemble_prepared_rows(
+            workspace,
+            state,
+            input,
+            policy.minimum_pivot,
+            timestep,
+            atmospheric_rates.map(|rates| AtmosphericAssembly {
+                rates,
+                upper_mode,
+                ponded_depth,
+            }),
+        )?;
+        upper_mode = assembled_upper_mode;
+
+        workspace
+            .pre_solve_heads
+            .copy_from_slice(&workspace.trial_heads);
+        let pivots = solve_tridiagonal_in_place(
+            &workspace.lower,
+            &mut workspace.diagonal,
+            &workspace.upper,
+            &mut workspace.rhs,
+            policy.minimum_pivot,
+        )?;
+
+        let mut head_residual: f64 = 0.0;
+        let mut water_residual: f64 = 0.0;
+        let mut node_converged = true;
+        let mut r_max_failure = false;
+        for node in 0..count {
+            let mut solved_head = workspace.rhs[node];
+            if !solved_head.is_finite() {
+                return Err(WaterStepError::NonFiniteDiagnostic);
+            }
+            if solved_head.abs() > SOURCE_R_MAX {
+                solved_head = SOURCE_R_MAX.copysign(solved_head);
+                workspace.rhs[node] = solved_head;
+            }
+            let pre_head = workspace.pre_solve_heads[node];
+            let mat_idx = input.mesh.material_indices()[node];
+            let params = input.materials[mat_idx].hysteresis_parameters().ok_or(
+                WaterStepError::InvalidState {
+                    reason: "hysteretic water state requires hysteretic materials",
+                },
+            )?;
+            let h_sat = source_h_sat(params.drying());
+            let (eps_th, eps_h) = if pre_head < h_sat && solved_head < h_sat {
+                let span = params.drying().saturated_water_content()
+                    - params.drying().residual_water_content();
+                (
+                    (workspace.evaluated_capacity[node] * (solved_head - pre_head) / span).abs(),
+                    0.0,
+                )
+            } else {
+                (0.0, (solved_head - pre_head).abs())
+            };
+            if solved_head.abs() > SOURCE_R_MAX * 0.999 {
+                r_max_failure = true;
+            }
+            head_residual = head_residual.max(eps_h);
+            water_residual = water_residual.max(eps_th);
+            if eps_th > policy.water_tolerance
+                || eps_h > policy.head_tolerance
+                || solved_head.abs() > SOURCE_R_MAX * 0.999
+            {
+                node_converged = false;
+            }
+            workspace.trial_heads[node] = solved_head;
+        }
+        if !head_residual.is_finite() || !water_residual.is_finite() {
+            return Err(WaterStepError::NonFiniteDiagnostic);
+        }
+        if r_max_failure {
+            return Ok(None);
+        }
+
+        let mut active_set_stable = true;
+        if let Some(rates) = atmospheric_rates {
+            let decision = decide_transition(rates, upper_mode, workspace, state, input, timestep)?;
+            soil_flux = decision.soil_flux;
+            ponded_depth = decision.ponded_depth;
+            atmospheric_exchange = decision.atmospheric_exchange;
+            active_set_stable = decision.stable;
+        }
+
+        // `WATFLOW.FOR:128`: `Iter >= 2` (`iteration >= 3`) required for all `iHyst > 0`.
+        if active_set_stable && node_converged && iteration >= 3 {
+            match mode {
+                HysteresisMode::KoolParkerRetention
+                | HysteresisMode::KoolParkerRetentionAndConductivity => {
+                    for node in 0..count {
+                        let corrected = workspace.evaluated_theta[node]
+                            + workspace.evaluated_capacity[node]
+                                * (workspace.trial_heads[node] - workspace.pre_solve_heads[node]);
+                        if !corrected.is_finite() {
+                            return Err(WaterStepError::NonFiniteDiagnostic);
+                        }
+                        workspace.trial_water[node] = corrected;
+                    }
+                }
+                HysteresisMode::LenhardEntrappedAir => {
+                    let Some(HysteresisState::Lenhard(len_trial)) =
+                        workspace.trial_hysteresis.as_mut()
+                    else {
+                        return Err(WaterStepError::InvalidWorkspace {
+                            reason: "expected Lenhard workspace buffers",
+                        });
+                    };
+                    for node in 0..count {
+                        let mat_idx = input.mesh.material_indices()[node];
+                        let params = input.materials[mat_idx].hysteresis_parameters().ok_or(
+                            WaterStepError::InvalidState {
+                                reason: "hysteretic water state requires hysteretic materials",
+                            },
+                        )?;
+                        let mut node_state =
+                            len_trial
+                                .node(node)
+                                .ok_or(WaterStepError::InvalidWorkspace {
+                                    reason: "hysteresis node index out of bounds",
+                                })?;
+                        let outcome = commit_lenhard_node(
+                            params,
+                            &mut node_state,
+                            workspace.trial_heads[node],
+                            state.heads[node],
+                        )?;
+                        if !outcome.evaluation.theta.is_finite() {
+                            return Err(WaterStepError::NonFiniteDiagnostic);
+                        }
+                        len_trial.set_node(node, node_state);
+                        workspace.trial_water[node] = outcome.evaluation.theta;
+                    }
+                }
+            }
+            return Ok(Some(Trial {
+                iterations: iteration,
+                head_residual,
+                water_residual,
+                pivots,
+                upper_mode,
+                ponded_depth,
+                soil_flux,
+                atmospheric_exchange,
+                lower_boundary_flux,
+            }));
+        }
+
+        workspace
+            .trial_water
+            .copy_from_slice(&workspace.evaluated_theta);
+    }
+    Ok(None)
+}
+
 fn assemble(
     workspace: &mut WaterWorkspace,
     state: &WaterState,
@@ -906,6 +1487,25 @@ fn assemble(
         workspace.evaluated_conductivity[node] = evaluation.conductivity;
         workspace.evaluated_capacity[node] = evaluation.capacity;
     }
+    assemble_prepared_rows(
+        workspace,
+        state,
+        input,
+        minimum_pivot,
+        timestep,
+        atmospheric,
+    )
+}
+
+fn assemble_prepared_rows(
+    workspace: &mut WaterWorkspace,
+    state: &WaterState,
+    input: WaterStepInput<'_>,
+    minimum_pivot: f64,
+    timestep: f64,
+    atmospheric: Option<AtmosphericAssembly>,
+) -> Result<(UpperBoundaryMode, f64), WaterStepError> {
+    let count = workspace.node_count();
     if let Some(root_uptake) = input.root_uptake {
         root_uptake.fill_trial_sink(
             input.mesh,
@@ -920,6 +1520,11 @@ fn assemble(
         }
     } else {
         workspace.trial_sink.copy_from_slice(input.sink);
+    }
+    if state.theta_immobile.is_some() {
+        for node in 0..count {
+            workspace.trial_sink[node] += workspace.trial_immobile_sink[node];
+        }
     }
     let prepared_lower = input.lower.prepare_step(LowerTrial {
         conductivity_a: workspace.evaluated_conductivity[0],
@@ -1048,11 +1653,24 @@ fn balance(
         surface_storage_change,
     } = exchange;
     let mut soil_storage_change = 0.0;
+    let mut immobile_storage_change = 0.0;
     let mut sink_integral = 0.0;
-    for node in 0..input.mesh.coordinates().len() {
-        let width = nodal_control_volume_width(input.mesh, node)?;
-        soil_storage_change += (workspace.trial_water[node] - state.water_contents[node]) * width;
-        sink_integral += workspace.trial_sink[node] * width;
+    if let Some(old_immobile) = state.theta_immobile.as_deref() {
+        for (node, &old_im) in old_immobile.iter().enumerate() {
+            let width = nodal_control_volume_width(input.mesh, node)?;
+            soil_storage_change +=
+                (workspace.trial_water[node] - state.water_contents[node]) * width;
+            immobile_storage_change += (workspace.trial_immobile_water[node] - old_im) * width;
+            sink_integral +=
+                (workspace.trial_sink[node] - workspace.trial_immobile_sink[node]) * width;
+        }
+    } else {
+        for node in 0..input.mesh.coordinates().len() {
+            let width = nodal_control_volume_width(input.mesh, node)?;
+            soil_storage_change +=
+                (workspace.trial_water[node] - state.water_contents[node]) * width;
+            sink_integral += workspace.trial_sink[node] * width;
+        }
     }
     let upper_boundary_flux = input.upper.measured_flux().unwrap_or(0.0);
     let upper_flux = atmospheric_flux.unwrap_or(upper_boundary_flux);
@@ -1061,7 +1679,14 @@ fn balance(
         (lower_boundary_flux + soil_atmospheric_flux.unwrap_or(upper_boundary_flux)) * timestep;
     let atmospheric_exchange = upper_flux * timestep;
     let sink = sink_integral * timestep;
-    let storage_change = soil_storage_change + surface_storage_change;
+    let (storage_change, immobile_transfer) = if state.theta_immobile.is_some() {
+        (
+            soil_storage_change + immobile_storage_change + surface_storage_change,
+            workspace.trial_immobile_w_transf * timestep,
+        )
+    } else {
+        (soil_storage_change + surface_storage_change, 0.0)
+    };
     let absolute_residual = (storage_change - boundary_flux + sink).abs();
     let denominator = storage_change.abs() + boundary_flux.abs() + sink.abs();
     let normalized_residual = if denominator == 0.0 {
@@ -1072,6 +1697,8 @@ fn balance(
     if ![
         storage_change,
         soil_storage_change,
+        immobile_storage_change,
+        immobile_transfer,
         surface_storage_change,
         soil_boundary_flux,
         atmospheric_exchange,
@@ -1095,6 +1722,8 @@ fn balance(
         sink,
         absolute_residual,
         normalized_residual,
+        immobile_storage_change,
+        immobile_transfer,
     })
 }
 
@@ -1165,6 +1794,111 @@ fn validate(
             condition,
             policy.minimum_pivot,
         )?;
+    }
+    if state.hysteresis.is_some() && state.theta_immobile.is_some() {
+        return Err(WaterStepError::UnsupportedConfiguration {
+            name: "hysteresis_with_dual_porosity",
+            value: 1,
+        });
+    }
+    match &state.hysteresis {
+        None => {
+            if workspace.snapshot_hysteresis.is_some() || workspace.trial_hysteresis.is_some() {
+                return Err(WaterStepError::InvalidWorkspace {
+                    reason: "non-hysteretic water state cannot use hysteretic workspace",
+                });
+            }
+            if input
+                .materials
+                .iter()
+                .any(|material| material.hysteresis_parameters().is_some())
+            {
+                return Err(WaterStepError::InvalidState {
+                    reason: "hysteretic material requires hysteretic water state",
+                });
+            }
+        }
+        Some(hysteresis) => {
+            if hysteresis.node_count() != count || hysteresis.validate(count).is_err() {
+                return Err(WaterStepError::InvalidState {
+                    reason: "invalid hysteresis state",
+                });
+            }
+            match (&workspace.snapshot_hysteresis, &workspace.trial_hysteresis) {
+                (Some(snapshot), Some(trial))
+                    if snapshot.mode() == hysteresis.mode()
+                        && trial.mode() == hysteresis.mode()
+                        && snapshot.node_count() == count
+                        && trial.node_count() == count => {}
+                _ => {
+                    return Err(WaterStepError::InvalidWorkspace {
+                        reason: "workspace must preallocate matching hysteresis buffers",
+                    });
+                }
+            }
+            for &mat_idx in input.mesh.material_indices() {
+                if input.materials[mat_idx].hysteresis_parameters().is_none() {
+                    return Err(WaterStepError::InvalidState {
+                        reason: "hysteretic water state requires hysteretic materials",
+                    });
+                }
+            }
+        }
+    }
+    match &state.theta_immobile {
+        None => {
+            if !workspace.snapshot_immobile.is_empty()
+                || !workspace.trial_immobile_water.is_empty()
+                || !workspace.trial_immobile_sink.is_empty()
+            {
+                return Err(WaterStepError::InvalidWorkspace {
+                    reason: "single-domain water state cannot use dual-porosity workspace",
+                });
+            }
+            if input
+                .materials
+                .iter()
+                .any(|material| material.dual_porosity_parameters().is_some())
+            {
+                return Err(WaterStepError::InvalidState {
+                    reason: "dual-porosity material requires dual-porosity water state",
+                });
+            }
+        }
+        Some(immobile) => {
+            if immobile.len() != count {
+                return Err(WaterStepError::DimensionMismatch);
+            }
+            validate_finite("theta_immobile", immobile)?;
+            if workspace.snapshot_immobile.len() != count
+                || workspace.trial_immobile_water.len() != count
+                || workspace.trial_immobile_sink.len() != count
+            {
+                return Err(WaterStepError::InvalidWorkspace {
+                    reason: "workspace must preallocate matching dual-porosity buffers",
+                });
+            }
+            let mut expected_mode = None;
+            for &mat_idx in input.mesh.material_indices() {
+                let params = input.materials[mat_idx].dual_porosity_parameters().ok_or(
+                    WaterStepError::InvalidState {
+                        reason: "dual-porosity water state requires dual-porosity materials",
+                    },
+                )?;
+                params.validate()?;
+                match expected_mode {
+                    None => expected_mode = Some(params.mode()),
+                    Some(mode) if mode != params.mode() => {
+                        return Err(crate::HydraulicError::InvalidParameter {
+                            name: "dual_porosity_mode",
+                            reason: "material transfer mode does not match solver mode",
+                        }
+                        .into());
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -1616,6 +2350,1434 @@ mod vapor_trial_tests {
         assert_eq!(
             clamped_mixed_head(-10.0, -20.0, h_sat),
             0.1 * -10.0 + 0.9 * -20.0
+        );
+    }
+}
+
+#[cfg(test)]
+mod hysteresis_solver_tests {
+    use super::*;
+    use crate::heat::config::HeatConfigInput;
+    use crate::heat::vapor::{
+        kernels, VaporConfig, VaporConfigInput, VaporHistoryView, VaporPrimitiveInput,
+        VaporSourceMaterial,
+    };
+    use crate::hydraulics::{
+        HystereticVanGenuchtenModel, HystereticVanGenuchtenParameters, VanGenuchtenModel,
+        VanGenuchtenParameters,
+    };
+    use crate::HydraulicError;
+
+    fn sample_params() -> HystereticVanGenuchtenParameters {
+        let drying = VanGenuchtenParameters::new(0.05, 0.45, 0.02, 1.8, 10.0).unwrap();
+        HystereticVanGenuchtenParameters::new(drying, 0.40, 0.04, 6.0).unwrap()
+    }
+
+    fn fixed_row(head: f64) -> BoundaryRow {
+        BoundaryRow {
+            lower: 0.0,
+            diagonal: 1.0,
+            upper: 0.0,
+            rhs: head,
+        }
+    }
+
+    fn setup_hysteretic_column(
+        mode: HysteresisMode,
+        branch: InitialBranch,
+        initial_head: f64,
+    ) -> (
+        Mesh1D,
+        HystereticVanGenuchtenModel,
+        WaterState,
+        WaterWorkspace,
+    ) {
+        let params = sample_params();
+        let model = HystereticVanGenuchtenModel::new(params).unwrap();
+        let mesh = Mesh1D::new(vec![0.0, 1.0, 2.0], vec![0; 3], None, 1, 1, 1.0).unwrap();
+        let heads = vec![initial_head; 3];
+        let mats = [&params];
+        let (hyst_state, thetas) = match mode {
+            HysteresisMode::KoolParkerRetention
+            | HysteresisMode::KoolParkerRetentionAndConductivity => {
+                let kp =
+                    HysteresisState::new_kool_parker(mode, branch, &heads, &[0; 3], &mats).unwrap();
+                let mut th = Vec::with_capacity(3);
+                if let HysteresisState::KoolParker(ref inner) = kp {
+                    for (i, &head) in heads.iter().enumerate() {
+                        th.push(
+                            evaluate_kool_parker_node(
+                                &params,
+                                mode,
+                                inner.kappa()[i],
+                                inner.a_th_s()[i],
+                                inner.th_rr()[i],
+                                inner.a_ks()[i],
+                                inner.con_r()[i],
+                                head,
+                                head,
+                            )
+                            .unwrap()
+                            .theta,
+                        );
+                    }
+                }
+                (kp, th)
+            }
+            HysteresisMode::LenhardEntrappedAir => {
+                HysteresisState::new_lenhard_with_initial_theta(branch, &heads, &[0; 3], &mats)
+                    .unwrap()
+            }
+        };
+        let state = WaterState::new(0.0, heads, thetas)
+            .unwrap()
+            .with_hysteresis(hyst_state)
+            .unwrap();
+        let workspace = WaterWorkspace::with_hysteresis(3, 0, mode).unwrap();
+        (mesh, model, state, workspace)
+    }
+
+    fn step_input<'a>(
+        mesh: &'a Mesh1D,
+        materials: &'a [&'a dyn HydraulicModel],
+        sink: &'a [f64],
+        lower_head: f64,
+        upper_head: f64,
+        timestep: f64,
+        target_time: f64,
+    ) -> WaterStepInput<'a> {
+        WaterStepInput {
+            mesh,
+            materials,
+            sink,
+            root_uptake: None,
+            timestep,
+            target_time,
+            face_averaging: FaceAveraging::Arithmetic,
+            lower: LowerBoundaryMode::FixedHead {
+                head: lower_head,
+                row: fixed_row(lower_head),
+                flux: 0.0,
+            },
+            upper: UpperBoundary::Head {
+                head: upper_head,
+                row: fixed_row(upper_head),
+                flux: 0.0,
+            },
+        }
+    }
+
+    fn default_policy(max_iterations: usize) -> WaterStepPolicy {
+        WaterStepPolicy {
+            max_iterations,
+            head_tolerance: 1.0e-8,
+            water_tolerance: 1.0e-8,
+            minimum_timestep: 1.0e-4,
+            retry_factor: 3.0,
+            minimum_pivot: 1.0e-14,
+        }
+    }
+
+    #[test]
+    fn water_product_config_hysteresis_and_cross_physics_rejections() {
+        for i_hyst in 1..=3 {
+            for i_kappa in [-1, 1] {
+                let cfg = WaterProductConfig::new_with_hysteresis(0, 1, i_hyst, i_kappa)
+                    .unwrap()
+                    .with_cross_physics(false, false, false, false, 0)
+                    .unwrap();
+                assert_eq!(
+                    cfg.hysteresis_mode(),
+                    HysteresisMode::from_i32(i_hyst).unwrap()
+                );
+                assert_eq!(
+                    cfg.initial_branch(),
+                    Some(InitialBranch::from_i32(i_kappa).unwrap())
+                );
+            }
+        }
+        let non_hyst = WaterProductConfig::new_with_hysteresis(0, 1, 0, -1)
+            .unwrap()
+            .with_cross_physics(true, true, true, true, 1)
+            .unwrap();
+        assert_eq!(non_hyst.hysteresis_mode(), None);
+        assert_eq!(non_hyst.initial_branch(), None);
+
+        assert_eq!(
+            WaterProductConfig::new_with_hysteresis(6, 1, 1, -1),
+            Err(WaterStepError::Hydraulic(
+                HydraulicError::UnsupportedSelector { selector: 6 }
+            ))
+        );
+        assert_eq!(
+            WaterProductConfig::new_with_hysteresis(0, 2, 1, -1),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "domain_count",
+                value: 2
+            })
+        );
+        assert_eq!(
+            WaterProductConfig::new_with_hysteresis(0, 1, 4, -1),
+            Err(WaterStepError::Hydraulic(
+                HydraulicError::UnsupportedSelector { selector: 4 }
+            ))
+        );
+        assert_eq!(
+            WaterProductConfig::new_with_hysteresis(0, 1, 1, 0),
+            Err(WaterStepError::Hydraulic(
+                HydraulicError::InvalidParameter {
+                    name: "i_kappa",
+                    reason: "must be -1 or +1"
+                }
+            ))
+        );
+
+        let base = WaterProductConfig::new_with_hysteresis(0, 1, 2, -1).unwrap();
+        assert_eq!(
+            base.with_cross_physics(true, false, false, false, 0),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "chem_with_hysteresis",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_cross_physics(false, true, false, false, 0),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "temp_with_hysteresis",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_cross_physics(false, false, true, false, 0),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "vapor_with_hysteresis",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_cross_physics(false, false, false, true, 0),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "meteo_with_hysteresis",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_cross_physics(false, false, false, false, 2),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "dual_porosity_with_hysteresis",
+                value: 2
+            })
+        );
+    }
+
+    #[test]
+    fn solve_vapor_water_trial_rejects_hysteretic_water_state() {
+        let (mesh, model, state, workspace) = setup_hysteretic_column(
+            HysteresisMode::KoolParkerRetention,
+            InitialBranch::Drying,
+            -100.0,
+        );
+        let dry_model = VanGenuchtenModel::new(*sample_params().drying()).unwrap();
+        let temperature = [20.0; 3];
+        let zero = [0.0; 3];
+        let e = dry_model.evaluate(-100.0).unwrap();
+        let vapor = kernels::evaluate(&VaporPrimitiveInput {
+            heads: state.heads(),
+            temperatures: &temperature,
+            liquid_water_contents: state.water_contents(),
+            liquid_conductivities: &[e.conductivity; 3],
+            liquid_capacities: &[e.capacity; 3],
+            material_indices: &[0; 3],
+            saturated_water_contents: &[0.45],
+            x_conv: 1.0,
+            t_conv: 1.0,
+        })
+        .unwrap();
+        let old_view = VaporHistoryView {
+            time: 0.0,
+            previous_timestep: None,
+            heads: state.heads(),
+            liquid_water_contents: state.water_contents(),
+            temperatures: &temperature,
+            vapor_contents: &vapor.vapor_contents,
+            liquid_velocities: &zero,
+            vapor_velocities: &zero,
+            head_predictor: state.heads(),
+        };
+        let vapor_cfg = VaporConfig::new(VaporConfigInput {
+            heat: HeatConfigInput {
+                l_vapor: true,
+                l_en_bal: false,
+                i_dual_por: 0,
+                l_w_dep: false,
+                i_model: 0,
+                domain_count: 1,
+                k_top_t: 1,
+                t_period: 0.0,
+                k_bot_t: 1,
+                campbell: false,
+            },
+            water_enabled: true,
+            heat_enabled: true,
+            i_enhanc: 1,
+            hysteresis: 0,
+            chemistry: false,
+            density_coupling: false,
+            centrifugal: false,
+            top_temperature: 20.0,
+            bottom_temperature: 20.0,
+            x_conv: 1.0,
+            t_conv: 1.0,
+        })
+        .unwrap();
+        let source = [VaporSourceMaterial {
+            model: &dry_model,
+            table: None,
+        }];
+        let materials: [&dyn HydraulicModel; 1] = [&model];
+        let sink = [0.0; 3];
+        let context = VaporWaterContext {
+            config: &vapor_cfg,
+            old: old_view,
+            temperature_estimate: &temperature,
+            initial_heads: state.heads(),
+            initial_material_heads: state.heads(),
+            source_materials: &source,
+        };
+        let err = solve_vapor_water_trial(
+            &state,
+            &workspace,
+            step_input(&mesh, &materials, &sink, -100.0, -100.0, 0.1, 0.1),
+            default_policy(10),
+            context,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            WaterStepError::UnsupportedConfiguration {
+                name: "vapor_with_hysteresis",
+                value: 1
+            }
+        );
+    }
+
+    #[test]
+    fn advance_water_step_rejects_mismatched_hysteresis_configurations_without_mutation() {
+        let (mesh, hyst_model, hyst_state, hyst_ws) = setup_hysteretic_column(
+            HysteresisMode::KoolParkerRetention,
+            InitialBranch::Drying,
+            -100.0,
+        );
+        let dry_model = VanGenuchtenModel::new(*sample_params().drying()).unwrap();
+        let mut dry_state = WaterState::new(
+            0.0,
+            hyst_state.heads().to_vec(),
+            hyst_state.water_contents().to_vec(),
+        )
+        .unwrap();
+        let mut dry_ws = WaterWorkspace::new(3).unwrap();
+        let sink = [0.0; 3];
+        let policy = default_policy(10);
+
+        let hyst_mats: [&dyn HydraulicModel; 1] = [&hyst_model];
+        let dry_mats: [&dyn HydraulicModel; 1] = [&dry_model];
+
+        let dry_orig = dry_state.clone();
+        assert!(matches!(
+            advance_water_step(
+                &mut dry_state,
+                &mut dry_ws,
+                step_input(&mesh, &hyst_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidState { .. })
+        ));
+        assert_eq!(dry_state, dry_orig);
+
+        let mut hyst_ws_copy = hyst_ws.clone();
+        assert!(matches!(
+            advance_water_step(
+                &mut dry_state,
+                &mut hyst_ws_copy,
+                step_input(&mesh, &dry_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidWorkspace { .. })
+        ));
+        assert_eq!(dry_state, dry_orig);
+
+        let mut hs = hyst_state.clone();
+        let hs_orig = hs.clone();
+        assert!(matches!(
+            advance_water_step(
+                &mut hs,
+                &mut dry_ws,
+                step_input(&mesh, &hyst_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidWorkspace { .. })
+        ));
+        assert_eq!(hs, hs_orig);
+
+        let mut wrong_mode_ws =
+            WaterWorkspace::with_hysteresis(3, 0, HysteresisMode::LenhardEntrappedAir).unwrap();
+        assert!(matches!(
+            advance_water_step(
+                &mut hs,
+                &mut wrong_mode_ws,
+                step_input(&mesh, &hyst_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidWorkspace { .. })
+        ));
+        assert_eq!(hs, hs_orig);
+
+        let mut hs_ws = hyst_ws;
+        assert!(matches!(
+            advance_water_step(
+                &mut hs,
+                &mut hs_ws,
+                step_input(&mesh, &dry_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidState { .. })
+        ));
+        assert_eq!(hs, hs_orig);
+    }
+
+    #[test]
+    fn hysteretic_step_enforces_three_picard_iterations_for_all_modes() {
+        for mode in [
+            HysteresisMode::KoolParkerRetention,
+            HysteresisMode::KoolParkerRetentionAndConductivity,
+            HysteresisMode::LenhardEntrappedAir,
+        ] {
+            let (mesh, model, mut state, mut workspace) =
+                setup_hysteretic_column(mode, InitialBranch::Drying, -100.0);
+            let materials: [&dyn HydraulicModel; 1] = [&model];
+            let sink = [0.0; 3];
+            let req = step_input(&mesh, &materials, &sink, -100.0, -100.0, 0.1, 0.1);
+
+            let original = state.clone();
+            let err = advance_water_step(
+                &mut state,
+                &mut workspace,
+                req,
+                WaterStepPolicy {
+                    max_iterations: 2,
+                    head_tolerance: 100.0,
+                    water_tolerance: 100.0,
+                    minimum_timestep: 0.1,
+                    retry_factor: 3.0,
+                    minimum_pivot: 1.0e-14,
+                },
+            )
+            .unwrap_err();
+            assert!(matches!(err, WaterStepError::NonConverged { .. }));
+            assert_eq!(state, original);
+
+            let report = advance_water_step(
+                &mut state,
+                &mut workspace,
+                req,
+                WaterStepPolicy {
+                    max_iterations: 10,
+                    ..default_policy(10)
+                },
+            )
+            .unwrap();
+            assert_eq!(report.iterations, 3);
+            assert!(report.balance.normalized_residual < 1.0e-12);
+        }
+    }
+
+    #[test]
+    fn kool_parker_executes_iter2_reversal_and_rolls_back_atomically_on_retry_and_failure() {
+        let (mesh, model, mut state, mut workspace) = setup_hysteretic_column(
+            HysteresisMode::KoolParkerRetentionAndConductivity,
+            InitialBranch::Drying,
+            -200.0,
+        );
+        let materials: [&dyn HydraulicModel; 1] = [&model];
+        let sink = [0.0; 3];
+        // Strong wetting boundary at top drives theta up so Iter == 2 triggers reversal (-1 -> +1).
+        let req = step_input(&mesh, &materials, &sink, -200.0, -10.0, 0.5, 0.5);
+
+        // Force NonConverged after Iter == 2 reversal + retries: every reversal mutation must roll back.
+        let original = state.clone();
+        let fail_policy = WaterStepPolicy {
+            max_iterations: 3,
+            head_tolerance: 1.0e-14,
+            water_tolerance: 1.0e-14,
+            minimum_timestep: 0.05,
+            retry_factor: 3.0,
+            minimum_pivot: 1.0e-14,
+        };
+        let err = advance_water_step(&mut state, &mut workspace, req, fail_policy).unwrap_err();
+        assert!(matches!(
+            err,
+            WaterStepError::NonConverged { retries, .. } if retries > 0
+        ));
+        assert_eq!(state, original);
+        assert_eq!(workspace.trial_hysteresis.as_ref(), original.hysteresis());
+
+        // Now allow full Picard convergence and verify committed wetting reversal + storage increase.
+        let report =
+            advance_water_step(&mut state, &mut workspace, req, default_policy(40)).unwrap();
+        assert!(report.iterations >= 3);
+        assert!(report.balance.storage_change > 0.0);
+        assert!(state.water_contents()[1] > original.water_contents()[1]);
+        match state.hysteresis().unwrap() {
+            HysteresisState::KoolParker(kp) => {
+                assert_eq!(kp.kappa()[1], 1);
+                assert!(kp.a_th_s()[1] > 0.0 && kp.a_th_s()[1] <= 1.0);
+                assert!(kp.a_ks()[1] > 0.0);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn lenhard_commits_scanning_stack_on_acceptance_and_rolls_back_on_failure() {
+        let (mesh, model, mut state, mut workspace) = setup_hysteretic_column(
+            HysteresisMode::LenhardEntrappedAir,
+            InitialBranch::Drying,
+            -200.0,
+        );
+        let materials: [&dyn HydraulicModel; 1] = [&model];
+        let sink = [0.0; 3];
+        let wet_req = step_input(&mesh, &materials, &sink, -200.0, -10.0, 0.1, 0.1);
+        let report =
+            advance_water_step(&mut state, &mut workspace, wet_req, default_policy(40)).unwrap();
+        assert!(report.iterations >= 3);
+        assert!(report.balance.storage_change > 0.0);
+        match state.hysteresis().unwrap() {
+            HysteresisState::Lenhard(len) => {
+                assert_eq!(len.jjh()[1], 1);
+                assert_eq!(len.ipsw()[1], 2);
+                assert_eq!(len.kappa()[1], 1);
+            }
+            _ => unreachable!(),
+        }
+
+        // Subsequent step forced to NonConverged must leave the committed Lenhard state untouched.
+        let committed = state.clone();
+        let drain_req = WaterStepInput {
+            timestep: 0.2,
+            target_time: 0.3,
+            ..step_input(&mesh, &materials, &sink, -300.0, -300.0, 0.2, 0.3)
+        };
+        let fail_policy = WaterStepPolicy {
+            max_iterations: 3,
+            head_tolerance: 1.0e-15,
+            water_tolerance: 1.0e-15,
+            minimum_timestep: 0.02,
+            retry_factor: 3.0,
+            minimum_pivot: 1.0e-14,
+        };
+        let err =
+            advance_water_step(&mut state, &mut workspace, drain_req, fail_policy).unwrap_err();
+        assert!(matches!(
+            err,
+            WaterStepError::NonConverged { retries, .. } if retries > 0
+        ));
+        assert_eq!(state, committed);
+        assert_eq!(workspace.trial_hysteresis.as_ref(), committed.hysteresis());
+    }
+
+    #[test]
+    fn hysteretic_flux_infiltration_preserves_mass_balance_across_reversal() {
+        use crate::atmospheric::advance_atmospheric_step;
+        use crate::forcing::{AtmosphericRates, ForcingSchedule, ForcingUnits};
+
+        for mode in [
+            HysteresisMode::KoolParkerRetention,
+            HysteresisMode::KoolParkerRetentionAndConductivity,
+            HysteresisMode::LenhardEntrappedAir,
+        ] {
+            let (mesh, model, mut state, _ws) =
+                setup_hysteretic_column(mode, InitialBranch::Drying, -200.0);
+            let mut workspace = WaterWorkspace::with_hysteresis(3, 60, mode).unwrap();
+            let materials: [&dyn HydraulicModel; 1] = [&model];
+            let sink = [0.0; 3];
+            let req = WaterStepInput {
+                mesh: &mesh,
+                materials: &materials,
+                sink: &sink,
+                root_uptake: None,
+                timestep: 0.05,
+                target_time: 0.05,
+                face_averaging: FaceAveraging::Arithmetic,
+                lower: LowerBoundaryMode::PrescribedFlux { flux: 0.0 },
+                upper: UpperBoundary::Atmospheric { critical_head: 0.0 },
+            };
+            let schedule = ForcingSchedule::new(
+                AtmosphericRates {
+                    precipitation: 0.05,
+                    evaporation: 0.0,
+                },
+                Vec::new(),
+                ForcingUnits {
+                    time: "d",
+                    water_depth_rate: "cm/d",
+                },
+            )
+            .unwrap();
+            let strict = WaterStepPolicy {
+                head_tolerance: 1.0e-12,
+                water_tolerance: 1.0e-12,
+                ..default_policy(60)
+            };
+            let report =
+                advance_atmospheric_step(&mut state, &mut workspace, req, strict, &schedule)
+                    .unwrap();
+            assert!(report.iterations >= 3);
+            assert!(
+                report.balance.normalized_residual < 1.0e-9,
+                "mode={mode:?} residual={}",
+                report.balance.normalized_residual
+            );
+            assert_eq!(
+                state.hysteresis().unwrap().kappa()[2],
+                1,
+                "mode={mode:?} heads={:?} theta={:?}",
+                state.heads(),
+                state.water_contents()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod dual_porosity_solver_tests {
+    use super::*;
+    use crate::atmospheric::advance_atmospheric_step;
+    use crate::forcing::{AtmosphericRates, ForcingSchedule, ForcingUnits};
+    use crate::heat::config::HeatConfigInput;
+    use crate::heat::vapor::{
+        kernels, VaporConfig, VaporConfigInput, VaporHistoryView, VaporPrimitiveInput,
+        VaporSourceMaterial,
+    };
+    use crate::hydraulics::{
+        init_dual_por_equilibrium, DualPorosityParameters, DualPorosityTransferParameters,
+        HystereticVanGenuchtenModel, HystereticVanGenuchtenParameters, VanGenuchtenModel,
+        VanGenuchtenParameters,
+    };
+    use crate::root_uptake::{RootUptakeInput, RootUptakeModel};
+    use crate::HydraulicError;
+
+    fn mobile_params() -> VanGenuchtenParameters {
+        VanGenuchtenParameters::new(0.05, 0.45, 0.02, 1.5, 10.0)
+            .unwrap()
+            .with_pore_connectivity(0.5)
+            .unwrap()
+    }
+
+    fn wc_material(omega: f64) -> DualPorosityMaterial {
+        let params = DualPorosityParameters::new(
+            mobile_params(),
+            DualPorosityTransferParameters::WaterContent {
+                theta_r_immobile: 0.02,
+                theta_s_immobile: 0.22,
+                omega,
+            },
+        )
+        .unwrap();
+        DualPorosityMaterial::new(params).unwrap()
+    }
+
+    fn head_material(ks_immobile: f64) -> DualPorosityMaterial {
+        let params = DualPorosityParameters::new(
+            mobile_params(),
+            DualPorosityTransferParameters::Head {
+                theta_r_immobile: 0.02,
+                theta_s_immobile: 0.22,
+                alpha_immobile: 0.02,
+                n_immobile: 1.5,
+                ks_immobile,
+            },
+        )
+        .unwrap();
+        DualPorosityMaterial::new(params).unwrap()
+    }
+
+    fn fixed_row(head: f64) -> BoundaryRow {
+        BoundaryRow {
+            lower: 0.0,
+            diagonal: 1.0,
+            upper: 0.0,
+            rhs: head,
+        }
+    }
+
+    fn step_input<'a>(
+        mesh: &'a Mesh1D,
+        materials: &'a [&'a dyn HydraulicModel],
+        sink: &'a [f64],
+        lower_head: f64,
+        upper_head: f64,
+        timestep: f64,
+        target_time: f64,
+    ) -> WaterStepInput<'a> {
+        WaterStepInput {
+            mesh,
+            materials,
+            sink,
+            root_uptake: None,
+            timestep,
+            target_time,
+            face_averaging: FaceAveraging::Arithmetic,
+            lower: LowerBoundaryMode::FixedHead {
+                head: lower_head,
+                row: fixed_row(lower_head),
+                flux: 0.0,
+            },
+            upper: UpperBoundary::Head {
+                head: upper_head,
+                row: fixed_row(upper_head),
+                flux: 0.0,
+            },
+        }
+    }
+
+    fn default_policy(max_iterations: usize) -> WaterStepPolicy {
+        WaterStepPolicy {
+            max_iterations,
+            head_tolerance: 1.0e-8,
+            water_tolerance: 1.0e-8,
+            minimum_timestep: 1.0e-4,
+            retry_factor: 3.0,
+            minimum_pivot: 1.0e-14,
+        }
+    }
+
+    #[test]
+    fn water_product_config_dual_porosity_and_cross_physics_rejections() {
+        for i_dual_por in 0..=2 {
+            let cfg = WaterProductConfig::new_with_dual_porosity(0, 1, i_dual_por)
+                .unwrap()
+                .with_cross_physics(false, false, false, false, i_dual_por)
+                .unwrap()
+                .with_dual_porosity_physics_flags(false, false, false, 0.0)
+                .unwrap();
+            assert_eq!(
+                cfg.dual_porosity_mode(),
+                DualPorosityMode::from_i_dual_por(i_dual_por).unwrap()
+            );
+        }
+
+        for rejected_model in [5, 6, 7, 8] {
+            assert_eq!(
+                WaterProductConfig::new_with_dual_porosity(rejected_model, 1, 1),
+                Err(WaterStepError::Hydraulic(
+                    HydraulicError::UnsupportedSelector {
+                        selector: rejected_model
+                    }
+                ))
+            );
+        }
+        assert_eq!(
+            WaterProductConfig::new_with_dual_porosity(0, 2, 1),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "domain_count",
+                value: 2
+            })
+        );
+        for rejected_dp in [-1, 3] {
+            assert_eq!(
+                WaterProductConfig::new_with_dual_porosity(0, 1, rejected_dp),
+                Err(WaterStepError::Hydraulic(
+                    HydraulicError::UnsupportedSelector {
+                        selector: rejected_dp
+                    }
+                ))
+            );
+        }
+        assert_eq!(
+            WaterProductConfig::new_with_physics(0, 1, 1, -1, 1),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "hysteresis_with_dual_porosity",
+                value: 1
+            })
+        );
+
+        let base = WaterProductConfig::new_with_dual_porosity(0, 1, 1).unwrap();
+        assert_eq!(
+            base.with_cross_physics(true, false, false, false, 1),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "chem_with_dual_porosity",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_cross_physics(false, true, false, false, 1),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "temp_with_dual_porosity",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_cross_physics(false, false, true, false, 1),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "vapor_with_dual_porosity",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_cross_physics(false, false, false, true, 1),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "meteo_with_dual_porosity",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_cross_physics(false, false, false, false, 2),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "mismatched_dual_porosity",
+                value: 2
+            })
+        );
+        assert_eq!(
+            base.with_dual_porosity_physics_flags(true, false, false, 0.0),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "density_with_dual_porosity",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_dual_porosity_physics_flags(false, true, false, 0.0),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "centrifugal_with_dual_porosity",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_dual_porosity_physics_flags(false, false, true, 0.0),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "wt_dep_with_dual_porosity",
+                value: 1
+            })
+        );
+        assert_eq!(
+            base.with_dual_porosity_physics_flags(false, false, false, 0.5),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "tau_w_with_dual_porosity",
+                value: 1
+            })
+        );
+    }
+
+    #[test]
+    fn solve_vapor_water_trial_rejects_dual_porosity_water_state() {
+        let model = wc_material(0.1);
+        let dry_model = VanGenuchtenModel::new(mobile_params()).unwrap();
+        let mesh = Mesh1D::new(vec![0.0, 1.0, 2.0], vec![0; 3], None, 1, 1, 1.0).unwrap();
+        let heads = vec![-100.0; 3];
+        let theta: Vec<f64> = heads
+            .iter()
+            .map(|&h| model.evaluate(h).unwrap().theta)
+            .collect();
+        let mut theta_im = vec![0.0; 3];
+        init_dual_por_equilibrium(
+            DualPorosityMode::WaterContentTransfer,
+            std::slice::from_ref(&model),
+            &[0; 3],
+            &heads,
+            &theta,
+            &mut theta_im,
+        )
+        .unwrap();
+        let state = WaterState::new_dual_porosity(0.0, heads, theta, theta_im).unwrap();
+        let workspace = WaterWorkspace::new_dual_porosity(3, 0).unwrap();
+        let temperature = [20.0; 3];
+        let zero = [0.0; 3];
+        let e = dry_model.evaluate(-100.0).unwrap();
+        let vapor = kernels::evaluate(&VaporPrimitiveInput {
+            heads: state.heads(),
+            temperatures: &temperature,
+            liquid_water_contents: state.water_contents(),
+            liquid_conductivities: &[e.conductivity; 3],
+            liquid_capacities: &[e.capacity; 3],
+            material_indices: &[0; 3],
+            saturated_water_contents: &[0.45],
+            x_conv: 1.0,
+            t_conv: 1.0,
+        })
+        .unwrap();
+        let old_view = VaporHistoryView {
+            time: 0.0,
+            previous_timestep: None,
+            heads: state.heads(),
+            liquid_water_contents: state.water_contents(),
+            temperatures: &temperature,
+            vapor_contents: &vapor.vapor_contents,
+            liquid_velocities: &zero,
+            vapor_velocities: &zero,
+            head_predictor: state.heads(),
+        };
+        let vapor_cfg = VaporConfig::new(VaporConfigInput {
+            heat: HeatConfigInput {
+                l_vapor: true,
+                l_en_bal: false,
+                i_dual_por: 0,
+                l_w_dep: false,
+                i_model: 0,
+                domain_count: 1,
+                k_top_t: 1,
+                t_period: 0.0,
+                k_bot_t: 1,
+                campbell: false,
+            },
+            water_enabled: true,
+            heat_enabled: true,
+            i_enhanc: 1,
+            hysteresis: 0,
+            chemistry: false,
+            density_coupling: false,
+            centrifugal: false,
+            top_temperature: 20.0,
+            bottom_temperature: 20.0,
+            x_conv: 1.0,
+            t_conv: 1.0,
+        })
+        .unwrap();
+        let source = [VaporSourceMaterial {
+            model: &dry_model,
+            table: None,
+        }];
+        let materials: [&dyn HydraulicModel; 1] = [&model];
+        let sink = [0.0; 3];
+        let context = VaporWaterContext {
+            config: &vapor_cfg,
+            old: old_view,
+            temperature_estimate: &temperature,
+            initial_heads: state.heads(),
+            initial_material_heads: state.heads(),
+            source_materials: &source,
+        };
+        let err = solve_vapor_water_trial(
+            &state,
+            &workspace,
+            step_input(&mesh, &materials, &sink, -100.0, -100.0, 0.1, 0.1),
+            default_policy(10),
+            context,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            WaterStepError::UnsupportedConfiguration {
+                name: "vapor_with_dual_porosity",
+                value: 1
+            }
+        );
+    }
+
+    #[test]
+    fn advance_water_step_rejects_mismatched_dual_porosity_configurations_without_mutation() {
+        let dp_wc = wc_material(0.1);
+        let dp_head = head_material(0.5);
+        let single_model = VanGenuchtenModel::new(mobile_params()).unwrap();
+        let hyst_params =
+            HystereticVanGenuchtenParameters::new(mobile_params(), 0.40, 0.04, 6.0).unwrap();
+        let hyst_model = HystereticVanGenuchtenModel::new(hyst_params).unwrap();
+
+        let mesh = Mesh1D::new(vec![0.0, 1.0, 2.0], vec![0; 3], None, 1, 1, 1.0).unwrap();
+        let heads = vec![-100.0; 3];
+        let theta: Vec<f64> = heads
+            .iter()
+            .map(|&h| dp_wc.evaluate(h).unwrap().theta)
+            .collect();
+        let dp_state =
+            WaterState::new_dual_porosity(0.0, heads.clone(), theta.clone(), vec![0.10; 3])
+                .unwrap();
+        let mut single_state = WaterState::new(0.0, heads, theta).unwrap();
+        let mut dp_ws = WaterWorkspace::new_dual_porosity(3, 0).unwrap();
+        let mut single_ws = WaterWorkspace::new(3).unwrap();
+        let sink = [0.0; 3];
+        let policy = default_policy(10);
+
+        let dp_mats: [&dyn HydraulicModel; 1] = [&dp_wc];
+        let single_mats: [&dyn HydraulicModel; 1] = [&single_model];
+        let hyst_mats: [&dyn HydraulicModel; 1] = [&hyst_model];
+
+        let single_orig = single_state.clone();
+        assert!(matches!(
+            advance_water_step(
+                &mut single_state,
+                &mut single_ws,
+                step_input(&mesh, &dp_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidState { .. })
+        ));
+        assert_eq!(single_state, single_orig);
+
+        assert!(matches!(
+            advance_water_step(
+                &mut single_state,
+                &mut dp_ws,
+                step_input(&mesh, &single_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidWorkspace { .. })
+        ));
+        assert_eq!(single_state, single_orig);
+
+        let mut ds = dp_state.clone();
+        let ds_orig = ds.clone();
+        assert!(matches!(
+            advance_water_step(
+                &mut ds,
+                &mut single_ws,
+                step_input(&mesh, &dp_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidWorkspace { .. })
+        ));
+        assert_eq!(ds, ds_orig);
+
+        assert!(matches!(
+            advance_water_step(
+                &mut ds,
+                &mut dp_ws,
+                step_input(&mesh, &single_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidState { .. })
+        ));
+        assert_eq!(ds, ds_orig);
+
+        assert!(matches!(
+            advance_water_step(
+                &mut ds,
+                &mut dp_ws,
+                step_input(&mesh, &hyst_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::InvalidState { .. })
+        ));
+        assert_eq!(ds, ds_orig);
+
+        // Mixed dual-porosity modes across mesh nodes must be rejected.
+        let mixed_mesh = Mesh1D::new(vec![0.0, 1.0, 2.0], vec![0, 1, 0], None, 2, 1, 1.0).unwrap();
+        let mixed_mats: [&dyn HydraulicModel; 2] = [&dp_wc, &dp_head];
+        assert_eq!(
+            advance_water_step(
+                &mut ds,
+                &mut dp_ws,
+                step_input(&mixed_mesh, &mixed_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::Hydraulic(
+                HydraulicError::InvalidParameter {
+                    name: "dual_porosity_mode",
+                    reason: "material transfer mode does not match solver mode",
+                }
+            ))
+        );
+        assert_eq!(ds, ds_orig);
+
+        // Coupled hysteresis + immobile state must be rejected even if constructed internally.
+        let mut combined = ds.clone();
+        combined.hysteresis = Some(
+            HysteresisState::new_kool_parker(
+                HysteresisMode::KoolParkerRetention,
+                InitialBranch::Drying,
+                combined.heads(),
+                &[0; 3],
+                &[&hyst_params],
+            )
+            .unwrap(),
+        );
+        assert_eq!(
+            advance_water_step(
+                &mut combined,
+                &mut dp_ws,
+                step_input(&mesh, &dp_mats, &sink, -100.0, -100.0, 0.1, 0.1),
+                policy
+            ),
+            Err(WaterStepError::UnsupportedConfiguration {
+                name: "hysteresis_with_dual_porosity",
+                value: 1
+            })
+        );
+    }
+
+    #[test]
+    fn dual_porosity_water_content_transfer_wetting_drainage_and_zero_control_parity() {
+        let mesh = Mesh1D::new(vec![0.0, 1.0, 2.0], vec![0; 3], None, 1, 1, 1.0).unwrap();
+        let sink = [0.0; 3];
+        let policy = default_policy(30);
+
+        // 1. Wetting / positive exchange (mobile -> immobile).
+        let dp_wet = wc_material(0.2);
+        let mats_wet: [&dyn HydraulicModel; 1] = [&dp_wet];
+        let heads = vec![-20.0; 3];
+        let theta: Vec<f64> = heads
+            .iter()
+            .map(|&h| dp_wet.evaluate(h).unwrap().theta)
+            .collect();
+        let mut state_wet =
+            WaterState::new_dual_porosity(0.0, heads.clone(), theta.clone(), vec![0.05; 3])
+                .unwrap();
+        let mut ws_wet = WaterWorkspace::new_dual_porosity(3, policy.max_iterations).unwrap();
+        let req_wet = WaterStepInput {
+            mesh: &mesh,
+            materials: &mats_wet,
+            sink: &sink,
+            root_uptake: None,
+            timestep: 0.1,
+            target_time: 0.1,
+            face_averaging: FaceAveraging::Arithmetic,
+            lower: LowerBoundaryMode::PrescribedFlux { flux: 0.0 },
+            upper: UpperBoundary::Atmospheric { critical_head: 0.0 },
+        };
+        let wet_schedule = ForcingSchedule::new(
+            AtmosphericRates {
+                precipitation: 0.05,
+                evaporation: 0.0,
+            },
+            Vec::new(),
+            ForcingUnits {
+                time: "d",
+                water_depth_rate: "cm/d",
+            },
+        )
+        .unwrap();
+        let report_wet =
+            advance_atmospheric_step(&mut state_wet, &mut ws_wet, req_wet, policy, &wet_schedule)
+                .unwrap();
+        assert!(report_wet.balance.immobile_storage_change > 0.0);
+        assert!(report_wet.balance.immobile_transfer > 0.0);
+        assert_eq!(
+            report_wet.immobile_water_contents(),
+            state_wet.immobile_water_contents()
+        );
+        assert!(
+            report_wet.balance.normalized_residual < 1.0e-6,
+            "residual={}",
+            report_wet.balance.normalized_residual
+        );
+
+        // 2. Drainage / reverse exchange (immobile -> mobile).
+        let dry_heads = vec![-500.0; 3];
+        let dry_theta: Vec<f64> = dry_heads
+            .iter()
+            .map(|&h| dp_wet.evaluate(h).unwrap().theta)
+            .collect();
+        let mut state_drain =
+            WaterState::new_dual_porosity(0.0, dry_heads, dry_theta, vec![0.20; 3]).unwrap();
+        let mut ws_drain = WaterWorkspace::new_dual_porosity(3, policy.max_iterations).unwrap();
+        let zero_schedule = ForcingSchedule::new(
+            AtmosphericRates {
+                precipitation: 0.0,
+                evaporation: 0.0,
+            },
+            Vec::new(),
+            ForcingUnits {
+                time: "d",
+                water_depth_rate: "cm/d",
+            },
+        )
+        .unwrap();
+        let report_drain = advance_atmospheric_step(
+            &mut state_drain,
+            &mut ws_drain,
+            req_wet,
+            policy,
+            &zero_schedule,
+        )
+        .unwrap();
+        assert!(report_drain.balance.immobile_storage_change < 0.0);
+        assert!(report_drain.balance.immobile_transfer < 0.0);
+        assert!(report_drain.balance.soil_storage_change > 0.0);
+        assert!(
+            report_drain.balance.absolute_residual < 1.0e-6,
+            "abs_residual={}",
+            report_drain.balance.absolute_residual
+        );
+
+        // 3. Omega = 0.0 control must be bit-identical to single-domain iModel = 0.
+        let dp_zero = wc_material(0.0);
+        let single_vg = VanGenuchtenModel::new(mobile_params()).unwrap();
+        let dp_zero_mats: [&dyn HydraulicModel; 1] = [&dp_zero];
+        let single_mats: [&dyn HydraulicModel; 1] = [&single_vg];
+
+        let mut dp_zero_state =
+            WaterState::new_dual_porosity(0.0, heads.clone(), theta.clone(), vec![0.125; 3])
+                .unwrap();
+        let mut dp_zero_ws = WaterWorkspace::new_dual_porosity(3, policy.max_iterations).unwrap();
+        let mut single_state = WaterState::new(0.0, heads, theta).unwrap();
+        let mut single_ws =
+            WaterWorkspace::with_transition_capacity(3, policy.max_iterations).unwrap();
+
+        let dp_rep = advance_atmospheric_step(
+            &mut dp_zero_state,
+            &mut dp_zero_ws,
+            WaterStepInput {
+                materials: &dp_zero_mats,
+                ..req_wet
+            },
+            policy,
+            &wet_schedule,
+        )
+        .unwrap();
+        let s_rep = advance_atmospheric_step(
+            &mut single_state,
+            &mut single_ws,
+            WaterStepInput {
+                materials: &single_mats,
+                ..req_wet
+            },
+            policy,
+            &wet_schedule,
+        )
+        .unwrap();
+
+        assert_eq!(dp_zero_state.heads(), single_state.heads());
+        assert_eq!(
+            dp_zero_state.water_contents(),
+            single_state.water_contents()
+        );
+        assert_eq!(
+            dp_zero_state.immobile_water_contents(),
+            Some(&[0.125; 3][..])
+        );
+        assert_eq!(dp_rep.iterations, s_rep.iterations);
+        assert_eq!(dp_rep.face_fluxes, s_rep.face_fluxes);
+        assert_eq!(dp_rep.balance.immobile_storage_change, 0.0);
+        assert_eq!(dp_rep.balance.immobile_transfer, 0.0);
+        assert_eq!(s_rep.immobile_water_contents(), None);
+        assert_eq!(s_rep.balance.immobile_storage_change, 0.0);
+        assert_eq!(s_rep.balance.immobile_transfer, 0.0);
+    }
+
+    #[test]
+    fn dual_porosity_head_transfer_k_floor_root_uptake_and_atmospheric_h_crit_a() {
+        let mesh = Mesh1D::new(vec![0.0, 1.0, 2.0], vec![0; 3], None, 1, 1, 1.0).unwrap();
+        let policy = default_policy(40);
+
+        // Head transfer with KsIm > 0 and atmospheric hCritA shutoff at the top node.
+        let mat_head = head_material(0.5);
+        let mats_head: [&dyn HydraulicModel; 1] = [&mat_head];
+        let critical_head = -1000.0;
+        let heads = vec![-100.0, -100.0, critical_head];
+        let theta: Vec<f64> = heads
+            .iter()
+            .map(|&h| mat_head.evaluate(h).unwrap().theta)
+            .collect();
+        let mut theta_im = vec![0.0; 3];
+        init_dual_por_equilibrium(
+            DualPorosityMode::HeadTransfer,
+            std::slice::from_ref(&mat_head),
+            &[0; 3],
+            &heads,
+            &theta,
+            &mut theta_im,
+        )
+        .unwrap();
+        // Wet immobile interior so interior nodes exchange while top node is at hCritA equilibrium.
+        theta_im[0] = 0.16;
+        theta_im[1] = 0.16;
+        let theta_im_top_before = theta_im[2];
+
+        let mut state = WaterState::new_dual_porosity(0.0, heads, theta, theta_im).unwrap();
+        let mut ws = WaterWorkspace::new_dual_porosity(3, policy.max_iterations).unwrap();
+        let root_weights = [0.5, 0.5, 0.5];
+        let root_uptake = RootUptakeInput {
+            model: RootUptakeModel::Feddes,
+            h0: -10.0,
+            h1: -25.0,
+            h2: -200.0,
+            h3: -8000.0,
+            potential_demand: 0.01,
+            compensation_threshold: 1.0,
+            root_weights: &root_weights,
+        };
+        let sink = [0.0; 3];
+        let req = WaterStepInput {
+            mesh: &mesh,
+            materials: &mats_head,
+            sink: &sink,
+            root_uptake: Some(&root_uptake),
+            timestep: 0.05,
+            target_time: 0.05,
+            face_averaging: FaceAveraging::Arithmetic,
+            lower: LowerBoundaryMode::FreeDrainage,
+            upper: UpperBoundary::Atmospheric { critical_head },
+        };
+        let schedule = ForcingSchedule::new(
+            AtmosphericRates {
+                precipitation: 0.0,
+                evaporation: 0.01,
+            },
+            Vec::new(),
+            ForcingUnits {
+                time: "d",
+                water_depth_rate: "cm/d",
+            },
+        )
+        .unwrap();
+
+        let report = advance_atmospheric_step(&mut state, &mut ws, req, policy, &schedule).unwrap();
+        // External root uptake is positive in balance.sink; internal SinkIm cancels in storage.
+        assert!(report.balance.sink > 0.0);
+        assert!(report.balance.immobile_storage_change < 0.0);
+        assert!(
+            report.balance.normalized_residual < 1.0e-6,
+            "residual={}",
+            report.balance.normalized_residual
+        );
+        // Top node satisfies hCritA shutoff -> SinkIm[2] == 0.0 -> immobile theta at top unchanged.
+        assert_eq!(ws.trial_immobile_sink[2], 0.0);
+        assert_eq!(
+            state.immobile_water_contents().unwrap()[2],
+            theta_im_top_before
+        );
+
+        // KsIm = 0.0 uses 1e-37 floor without NaN or division by zero.
+        let mat_k0 = head_material(0.0);
+        let mats_k0: [&dyn HydraulicModel; 1] = [&mat_k0];
+        let mut state_k0 = WaterState::new_dual_porosity(
+            0.0,
+            vec![-50.0; 3],
+            vec![mat_k0.evaluate(-50.0).unwrap().theta; 3],
+            vec![0.1875; 3],
+        )
+        .unwrap();
+        let mut ws_k0 = WaterWorkspace::new_dual_porosity(3, policy.max_iterations).unwrap();
+        let k0_schedule = ForcingSchedule::new(
+            AtmosphericRates {
+                precipitation: 0.0,
+                evaporation: 0.0,
+            },
+            Vec::new(),
+            ForcingUnits {
+                time: "d",
+                water_depth_rate: "cm/d",
+            },
+        )
+        .unwrap();
+        let rep_k0 = advance_atmospheric_step(
+            &mut state_k0,
+            &mut ws_k0,
+            WaterStepInput {
+                materials: &mats_k0,
+                root_uptake: None,
+                lower: LowerBoundaryMode::PrescribedFlux { flux: 0.0 },
+                upper: UpperBoundary::Atmospheric { critical_head: 0.0 },
+                ..req
+            },
+            policy,
+            &k0_schedule,
+        )
+        .unwrap();
+        assert!(rep_k0.balance.immobile_transfer.is_finite());
+        assert!(
+            rep_k0.balance.absolute_residual < 1.0e-12,
+            "abs_residual={}",
+            rep_k0.balance.absolute_residual
+        );
+    }
+
+    #[test]
+    fn dual_porosity_retry_recomputes_transfer_and_non_converged_rolls_back_atomically() {
+        let mat = wc_material(0.25);
+        let mats: [&dyn HydraulicModel; 1] = [&mat];
+        let mesh = Mesh1D::new(vec![0.0, 1.0, 2.0], vec![0; 3], None, 1, 1, 1.0).unwrap();
+        let heads = vec![-200.0; 3];
+        let theta: Vec<f64> = heads
+            .iter()
+            .map(|&h| mat.evaluate(h).unwrap().theta)
+            .collect();
+        let sink = [0.0; 3];
+        let req = step_input(&mesh, &mats, &sink, -200.0, -5.0, 0.9, 0.9);
+
+        // 1. Force NonConverged after retries: state & workspace buffers must roll back atomically.
+        let mut fail_state =
+            WaterState::new_dual_porosity(0.0, heads.clone(), theta.clone(), vec![0.05; 3])
+                .unwrap();
+        let original = fail_state.clone();
+        let mut ws = WaterWorkspace::new_dual_porosity(3, 0).unwrap();
+        let snap_ptr = ws.snapshot_immobile.as_ptr();
+        let trial_ptr = ws.trial_immobile_water.as_ptr();
+        let sink_ptr = ws.trial_immobile_sink.as_ptr();
+
+        let fail_policy = WaterStepPolicy {
+            max_iterations: 1,
+            head_tolerance: 1.0e-12,
+            water_tolerance: 1.0e-12,
+            minimum_timestep: 0.05,
+            retry_factor: 3.0,
+            minimum_pivot: 1.0e-14,
+        };
+        let err = advance_water_step(&mut fail_state, &mut ws, req, fail_policy).unwrap_err();
+        assert!(matches!(
+            err,
+            WaterStepError::NonConverged { retries, .. } if retries > 0
+        ));
+        assert_eq!(fail_state, original);
+        assert_eq!(ws.trial_immobile_water, vec![0.05; 3]);
+        assert_eq!(ws.trial_immobile_sink, vec![0.0; 3]);
+        assert_eq!(ws.snapshot_immobile.as_ptr(), snap_ptr);
+        assert_eq!(ws.trial_immobile_water.as_ptr(), trial_ptr);
+        assert_eq!(ws.trial_immobile_sink.as_ptr(), sink_ptr);
+
+        // 2. Force dt retries that then converge: DualPor is re-evaluated at final dt so balance closes.
+        let mut retry_state = original;
+        let retry_policy = WaterStepPolicy {
+            max_iterations: 4,
+            head_tolerance: 1.0e-9,
+            water_tolerance: 1.0e-9,
+            minimum_timestep: 1.0e-4,
+            retry_factor: 3.0,
+            minimum_pivot: 1.0e-14,
+        };
+        let retry_req = WaterStepInput {
+            lower: LowerBoundaryMode::FreeDrainage,
+            upper: UpperBoundary::Atmospheric { critical_head: 0.0 },
+            timestep: 0.9,
+            target_time: 0.9,
+            ..req
+        };
+        let retry_schedule = ForcingSchedule::new(
+            AtmosphericRates {
+                precipitation: 0.05,
+                evaporation: 0.0,
+            },
+            Vec::new(),
+            ForcingUnits {
+                time: "d",
+                water_depth_rate: "cm/d",
+            },
+        )
+        .unwrap();
+        let mut retry_ws =
+            WaterWorkspace::new_dual_porosity(3, retry_policy.max_iterations).unwrap();
+        let report = advance_atmospheric_step(
+            &mut retry_state,
+            &mut retry_ws,
+            retry_req,
+            retry_policy,
+            &retry_schedule,
+        )
+        .unwrap();
+        assert!(report.retries > 0);
+        assert!(report.timestep < retry_req.timestep);
+        assert_eq!(
+            report.immobile_water_contents(),
+            retry_state.immobile_water_contents()
+        );
+        assert!(
+            report.balance.absolute_residual < 1.0e-6,
+            "retried step must conserve mobile+immobile mass: abs={} norm={}",
+            report.balance.absolute_residual,
+            report.balance.normalized_residual
+        );
+        assert!(
+            report.balance.normalized_residual < 1.0e-5,
+            "retried step normalized residual too high: {}",
+            report.balance.normalized_residual
         );
     }
 }

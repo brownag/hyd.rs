@@ -37,6 +37,9 @@ pub enum HydraulicError {
         value: f64,
         minimum: f64,
     },
+    InvalidHysteresisDomain {
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for HydraulicError {
@@ -69,6 +72,9 @@ impl fmt::Display for HydraulicError {
                     formatter,
                     "boundary pivot {value} is below minimum {minimum}"
                 )
+            }
+            Self::InvalidHysteresisDomain { reason } => {
+                write!(formatter, "invalid hysteresis domain: {reason}")
             }
         }
     }
