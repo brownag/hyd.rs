@@ -1517,7 +1517,9 @@ fn run_water_family(
                     && step_dt / policy.retry_factor >= sel.time.dt_min =>
             {
                 let next_dt = (step_dt / policy.retry_factor).max(sel.time.dt_min);
-                if next_dt < step_dt {
+                let (_, next_effective_dt) =
+                    next_step_window(t_cur, t_fix, next_dt, options.timestep_mode, sel.time.dt);
+                if next_effective_dt < step_dt {
                     current_dt = next_dt;
                     retries += 1;
                     continue;
@@ -1670,6 +1672,30 @@ fn water_upper_flux_row(
     let h_prev = water.heads()[n - 2];
     let eval_top = materials.evaluate_node(prof.mat_num[n - 1], n - 1, h_top, Some(water))?;
     let eval_prev = materials.evaluate_node(prof.mat_num[n - 2], n - 2, h_prev, Some(water))?;
+    let mut combined_sink_top = sink_top;
+    if let (WaterMaterials::DualPorosity { materials: dp_mats }, Some(th_im)) =
+        (materials, water.immobile_water_contents())
+    {
+        let dp_mode = hydrus_core::hydraulics::DualPorosityMode::from_legacy_model(
+            deck.selector.materials.raw_i_model,
+        )?;
+        let mut imm_sink = [0.0];
+        let mut imm_th = [0.0];
+        hydrus_core::hydraulics::evaluate_dual_porosity_into(
+            dp_mode,
+            std::slice::from_ref(&dp_mats[prof.mat_num[n - 1]]),
+            &[0],
+            &[prof.x[n - 1]],
+            &[water.water_contents()[n - 1]],
+            &[th_im[n - 1]],
+            &[h_top],
+            dt,
+            None,
+            &mut imm_sink,
+            &mut imm_th,
+        )?;
+        combined_sink_top += imm_sink[0];
+    }
     Ok(richards_upper_flux_row(
         prof.x[n - 1],
         prof.x[n - 2],
@@ -1679,7 +1705,7 @@ fn water_upper_flux_row(
         eval_top.capacity,
         dt,
         deck.selector.cos_alpha,
-        sink_top,
+        combined_sink_top,
     ))
 }
 
