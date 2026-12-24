@@ -16,7 +16,7 @@ Basis: [M10_DECK_CLI_CONTRACT.md](M10_DECK_CLI_CONTRACT.md), [EXECUTION_PLAN_35.
 
 ## End-to-end verification evidence
 
-Verified via `cargo test -p hydrus-cli --test cli_e2e` (**12 passed, 0 failed**) against the compiled `hydrus-cli` binary in [`crates/hydrus-cli/tests/cli_e2e.rs`](../../crates/hydrus-cli/tests/cli_e2e.rs), alongside [`crates/hydrus-core/tests/deck_parser.rs`](../../crates/hydrus-core/tests/deck_parser.rs) (parses all 34 committed non-solute decks under `reference/` and preserves `public_contract_has_no_filesystem_surface`):
+Verified via `cargo test -p hydrus-cli --test cli_e2e` (**15 passed, 0 failed**) against the compiled `hydrus-cli` binary in [`crates/hydrus-cli/tests/cli_e2e.rs`](../../crates/hydrus-cli/tests/cli_e2e.rs), alongside [`crates/hydrus-core/tests/deck_parser.rs`](../../crates/hydrus-core/tests/deck_parser.rs) (parses all 34 committed non-solute decks + all 14 M7/M8 decks under `reference/` and preserves `public_contract_has_no_filesystem_surface`):
 
 | Test group | Cases / scenarios exercised | Observed result |
 |---|---|---|

@@ -19,7 +19,7 @@ Magic Wand refresh (2026-12-23, user-approved): ranking criteria unchanged (reti
 
 ## Circled Goal (Active)
 
-- _(None active — `G40` completed in Orchestration 36 on `feat/cli-m7-m8`; next candidates in Sequenced Goals: `G41`, `G42`.)_
+- _(None active — `G40` completed in Orchestration 36 on `feat/cli-hysteresis-dual-porosity`; next candidates in Sequenced Goals: `G41`, `G42`.)_
 
 ## Sequenced Goals (Dependency DAG)
 
@@ -59,7 +59,7 @@ Magic Wand refresh (2026-12-23, user-approved): ranking criteria unchanged (reti
 ## Completed
 
 - **[G40]** `hydrus-cli` and `hydrus-core::deck` support M7 hysteresis (`iHyst = 1, 2, 3`, `"water_hysteresis"`) and M8 dual-porosity (`iModel = 6, 7` / `iDualPor = 1, 2`, `"water_dual_porosity"`, including `NMat > 1` layered profiles and `lInitW = t`) case directories end to end, passing E2E tests against all 14 committed hysteresis and dual-porosity Fortran decks while keeping cross-physics combinations and `heat_only`/`vapor_*` `NMat > 1` rejected with exit code `5`.
-  - Result (2026-12-23): **complete** (orchestration 36, branch `feat/cli-m7-m8`, commits `ce7f5c3`, `319f9d6`, `deec66b`). Plan [EXECUTION_PLAN_36.md](EXECUTION_PLAN_36.md), board [STATE_36.md](STATE_36.md), acceptance [M10_DECK_CLI_ACCEPTANCE.md](master/M10_DECK_CLI_ACCEPTANCE.md).
+  - Result (2026-12-23): **complete** (orchestration 36, branch `feat/cli-hysteresis-dual-porosity`, commits `ce7f5c3`, `319f9d6`, `deec66b`). Plan [EXECUTION_PLAN_36.md](EXECUTION_PLAN_36.md), board [STATE_36.md](STATE_36.md), acceptance [M10_DECK_CLI_ACCEPTANCE.md](master/M10_DECK_CLI_ACCEPTANCE.md).
 
 - **[G22.2-C7 / G34]** Local repository hygiene restored: `planning/STATE_29.md` verified closed, 100 stale non-`main` worktrees removed, 116 non-`main` local branches deleted (leaving clean `main` at `a1ac0c8`), and `.development/29.4.1/runs/B` (1.5 GB) + `.development/29.3.3/quarantine` (16 KB) removed.
   - Result (2026-12-23): **complete** (user-approved after read-only audit).

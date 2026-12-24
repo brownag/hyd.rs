@@ -18,7 +18,7 @@ Branch: `feat/cli-m7-m8` (to be cut from `main` at `93f4e8a`, D-3).
 | 1 | 36.1.1 | Verify `deck_parser` on all 14 M7/M8 decks | done | `ce7f5c3` |
 | 2 | 36.2.1 | Add `SimulationMode` variants and wire M7/M8 + water-only `NMat >= 1` in `hydrus-cli` | done | `319f9d6` |
 | 3 | 36.3.1 | Add E2E CLI tests for all 14 M7/M8 cases & rejections | done | `deec66b` |
-| 4 | 36.4.1 | Update `M10_DECK_CLI_ACCEPTANCE.md`, close `G40`, full checks | done | _(pending commit)_ |
+| 4 | 36.4.1 | Update `M10_DECK_CLI_ACCEPTANCE.md`, close `G40`, full checks | done | `5edbc60` |
 
 ## Task Reports
 
