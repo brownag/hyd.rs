@@ -1,0 +1,25 @@
+# State 36 — G40: Wire M7 Hysteresis & M8 Dual-Porosity into `hydrus-cli`
+
+Plan: [EXECUTION_PLAN_36.md](EXECUTION_PLAN_36.md). Worker prompt: [PROMPT_TEMPLATE_36.md](PROMPT_TEMPLATE_36.md).
+Branch: `feat/cli-m7-m8` (to be cut from `main` at `93f4e8a`, D-3).
+
+## Baseline (pre-wave 1)
+
+- [x] `main` clean and fast-forwarded (`a1ac0c8` + `93f4e8a` `GOALS.md` update, 2026-12-23).
+- [x] `cargo test --workspace --no-fail-fast`: green (verified 2026-12-19 on PR #4 head `7a7cd34`).
+- [x] `cargo fmt --all -- --check`: clean.
+- [x] `cargo clippy --workspace --all-targets -- -D warnings`: clean.
+- [x] `python3 -m unittest discover -s tools -p 'test_*.py'`: 558/558 OK.
+
+## Wave Board
+
+| Wave | Task | Title | Status | Commit(s) |
+|---|---|---|---|---|
+| 1 | 36.1.1 | Verify `deck_parser` on all 14 M7/M8 decks | pending | |
+| 2 | 36.2.1 | Add `SimulationMode` variants and wire M7/M8 + water-only `NMat >= 1` in `hydrus-cli` | pending | |
+| 3 | 36.3.1 | Add E2E CLI tests for all 14 M7/M8 cases & rejections | pending | |
+| 4 | 36.4.1 | Update `M10_DECK_CLI_ACCEPTANCE.md`, close `G40`, full checks | pending | |
+
+## Task Reports
+
+_(Populated as each task completes.)_
