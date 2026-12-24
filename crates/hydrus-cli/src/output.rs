@@ -6,6 +6,8 @@ use std::fmt::{self, Write};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SimulationMode {
     WaterOnly,
+    WaterHysteresis,
+    WaterDualPorosity,
     HeatOnly,
     VaporCoupled,
     VaporMet,
@@ -16,6 +18,8 @@ impl SimulationMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::WaterOnly => "water_only",
+            Self::WaterHysteresis => "water_hysteresis",
+            Self::WaterDualPorosity => "water_dual_porosity",
             Self::HeatOnly => "heat_only",
             Self::VaporCoupled => "vapor_coupled",
             Self::VaporMet => "vapor_met",
@@ -482,7 +486,12 @@ mod tests {
     use super::*;
 
     fn sample_summary(mode: SimulationMode) -> RunSummary {
-        let with_temp = mode != SimulationMode::WaterOnly;
+        let with_temp = !matches!(
+            mode,
+            SimulationMode::WaterOnly
+                | SimulationMode::WaterHysteresis
+                | SimulationMode::WaterDualPorosity
+        );
         RunSummary {
             mode,
             units: UnitsSummary {
@@ -558,6 +567,18 @@ mod tests {
         assert!(water_json_a.contains("\"top_temp_c\": null"));
         assert!(water_json_a.contains("\"energy_balance\": null"));
         assert!(water_json_a.contains("\"v_top\": 0.0"));
+
+        for (mode, label) in [
+            (SimulationMode::WaterHysteresis, "water_hysteresis"),
+            (SimulationMode::WaterDualPorosity, "water_dual_porosity"),
+        ] {
+            let mode_json = format_summary_json(&sample_summary(mode)).unwrap();
+            assert!(mode_json.contains("\"schema_version\": \"hydrus-cli-summary-v1\""));
+            assert!(mode_json.contains(&format!("\"mode\": \"{label}\"")));
+            assert!(mode_json.contains("\"temp_min_c\": null"));
+            assert!(mode_json.contains("\"top_temp_c\": null"));
+            assert!(mode_json.contains("\"energy_balance\": null"));
+        }
 
         let enbal_json =
             format_summary_json(&sample_summary(SimulationMode::VaporMetEnbal)).unwrap();

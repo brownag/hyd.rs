@@ -1,6 +1,6 @@
 # Project Goals (`planning/GOALS.md`)
 
-Last Updated: 2026-12-11
+Last Updated: 2026-12-23
 Source State: [STATE_35.md](STATE_35.md) (plan [EXECUTION_PLAN_35.md](EXECUTION_PLAN_35.md))
 
 Magic Wand refresh (2026-11-24, user-approved): ranking criteria unchanged (retire Fortran risk early, land on main soon, minimize gate load). Circle is one root goal plus an orthogonal no-code cleanup track. G24 is complete (PR #1, `3f328fc`). New candidates: G28 (Picard switching deviation, folded into G26), G29 (hysteresis, roadmap M7) and G30 (input deck and CLI, roadmap M10).
@@ -13,20 +13,21 @@ Magic Wand refresh (2026-12-10, user-approved): ranking criteria unchanged (reti
 
 Dependency graph (2026-12-10): `G39 -> [G27, G30, G29, G35, G36]` (soft; removes intermittent `cargo test --workspace` failures during orchestration waves). `G22.2-C7/G34`, `G27`, `G30`, `G29`, `G35`, `G36`, and `G10` have no open hard dependencies.
 
-Orchestration 35 closeout (2026-12-11): **G27**, **G30**, **G29**, and **G35** are marked complete under [EXECUTION_PLAN_35.md](EXECUTION_PLAN_35.md) (see [STATE_35.md](STATE_35.md)). Remaining open items: `G22.2-C7` (with `G34`), `G36`, `G10`, and the deferred pool.
+Orchestration 35 closeout (2026-12-11): **G27**, **G30**, **G29**, and **G35** are marked complete under [EXECUTION_PLAN_35.md](EXECUTION_PLAN_35.md) (see [STATE_35.md](STATE_35.md)). Merged to `main` via PR #4 (`a1ac0c8`, 2026-12-23).
 
-Previous dependency graph (2026-11-24): `G32 -> [G20, G30]` (soft; clean base on `main`). G25 is complete (orchestration 33), which satisfies G20's hard dependency. G22.2-C7, G27, G29, G30 and G31 have no open dependencies.
+Magic Wand refresh (2026-12-23, user-approved): ranking criteria unchanged (retire Fortran risk early, land on `main` soon, minimize gate load). **G22.2-C7 / G34** (repo cleanup: 100 stale worktrees, 116 non-`main` local branches, 1.5 GB `.development/29.4.1/runs/B`, 16 KB `.development/29.3.3/quarantine`) is complete. **G40** (wire M7 hysteresis and M8 dual-porosity into `hydrus-cli` & `hydrus-core::deck`, including `NMat > 1` layered profiles) is circled as the highest-leverage next wave (`G40 -> [G41, G42]`, zero new Fortran oracle runs).
 
 ## Circled Goal (Active)
 
-- **[G22.2-C7]** (parallel, no code) Cleanup. The `planning/STATE_29.md` rows for 29.3.3 and 29.4.x are corrected from pending. Stale worktrees (`git worktree list`, 101 lines on 2026-12-10) and unmerged/merged task branches (including `feat/energy-balance`) are resolved after each is checked for unmerged work. The failed-trial output in `.development/29.4.1/runs/B` (1.5 GB) and `.development/29.3.3/quarantine/` (16 KB) is removed. Includes G34.
-  - Why now: touches no code and reduces noise for every later orchestration.
-  - Gate: a read-only report comes first. Any `rm`, `git worktree remove` or branch deletion needs explicit user approval.
+- _(None active — `G40` completed in Orchestration 36 on `feat/cli-hysteresis-dual-porosity`; next candidates in Sequenced Goals: `G41`, `G42`.)_
 
 ## Sequenced Goals (Dependency DAG)
 
-- **[G34]** Local repository state matches the remote: local `main` is fast-forwarded to `origin/main` (done 2026-12-10, `aa8c6ca`) and merged feature branches (`feat/tlevel-head-end-flux`, `feat/energy-balance`) are deleted.
-  - Depends on: none. Folded into G22.2-C7; branch deletions follow its approval gate.
+- **[G41]** `hydrus-cli` supports M5 solute transport decks (`lChem = t`) and multi-material profiles (`NMat > 1`) via a unified preflight/runner path with E2E parity against committed solute fixtures.
+  - Depends on: G40 (soft; shares `NMat > 1` layered-profile support and runner modularization).
+
+- **[G42]** M10 release-readiness gate is complete: `hydrus-core` and `hydrus-cli` pass reproducible allocation/performance benchmarks (zero inner-loop allocations across M4/M7/M8), provenance/licensing notices are verified across all artifacts, and packaging/release docs are ready.
+  - Depends on: G40.
 
 ## Independent Backlog
 
@@ -52,7 +53,16 @@ Previous dependency graph (2026-11-24): `G32 -> [G20, G30]` (soft; clean base on
 - **[G31]** In-loop Picard switching on the met path, so that adaptive dt becomes possible. Fortran switches the top mode inside the Picard loop; Rust does not yet.
   - Trigger (ADR 0022): a request for adaptive dt on the met path, or a met case that fails parity.
 
+- **[G43]** M9 optional physics capabilities (snow/interception, seepage/water-table boundaries, drainage, root uptake with heat/vapor) are triaged via a capability-selection decision gate and contracted with independent fixtures.
+  - Trigger: user selection of specific M9 optional capabilities after M10 CLI/release work.
+
 ## Completed
+
+- **[G40]** `hydrus-cli` and `hydrus-core::deck` support M7 hysteresis (`iHyst = 1, 2, 3`, `"water_hysteresis"`) and M8 dual-porosity (`iModel = 6, 7` / `iDualPor = 1, 2`, `"water_dual_porosity"`, including `NMat > 1` layered profiles and `lInitW = t`) case directories end to end, passing E2E tests against all 14 committed hysteresis and dual-porosity Fortran decks while keeping cross-physics combinations and `heat_only`/`vapor_*` `NMat > 1` rejected with exit code `5`.
+  - Result (2026-12-23): **complete** (orchestration 36, branch `feat/cli-hysteresis-dual-porosity`, commits `ce7f5c3`, `319f9d6`, `deec66b`). Plan [EXECUTION_PLAN_36.md](EXECUTION_PLAN_36.md), board [STATE_36.md](STATE_36.md), acceptance [M10_DECK_CLI_ACCEPTANCE.md](master/M10_DECK_CLI_ACCEPTANCE.md).
+
+- **[G22.2-C7 / G34]** Local repository hygiene restored: `planning/STATE_29.md` verified closed, 100 stale non-`main` worktrees removed, 116 non-`main` local branches deleted (leaving clean `main` at `a1ac0c8`), and `.development/29.4.1/runs/B` (1.5 GB) + `.development/29.3.3/quarantine` (16 KB) removed.
+  - Result (2026-12-23): **complete** (user-approved after read-only audit).
 
 - **[G35]** Dual porosity (roadmap M8, `iDualPor = 1, 2`) is contracted, implemented, and accepted with rollback-safe immobile storage, total-system mass balance, and frozen Gate DP-1 Option A parity bounds across all 7 pinned Fortran fixtures (`dp_1..dp_7`), keeping Durner (`iModel = 5`), dual-permeability (`iModel = 8`), and cross-physics combinations rejected with typed errors.
   - Result (2026-12-11): **complete with documented exceptions** (orchestration 35, Gate DP-1 Option A). Acceptance: [M8_DUAL_POROSITY_ACCEPTANCE.md](master/M8_DUAL_POROSITY_ACCEPTANCE.md); contract: [M8_DUAL_POROSITY_CONTRACT.md](master/M8_DUAL_POROSITY_CONTRACT.md); measurement: [M8_DUAL_POROSITY_MEASUREMENT.md](master/M8_DUAL_POROSITY_MEASUREMENT.md); decision: [ADR 0026](../docs/decisions/0026-water-only-dual-porosity-with-immobile-storage-rollback.md); criteria: [dual_porosity_fortran/criteria.json](../reference/dual_porosity_fortran/criteria.json).
