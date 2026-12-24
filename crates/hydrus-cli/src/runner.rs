@@ -1172,9 +1172,16 @@ fn init_water_family(
                     .iter()
                     .enumerate()
                     .map(|(i, &th)| {
-                        let drying_model =
-                            VanGenuchtenModel::new(*params[prof.mat_num[i]].drying())?;
-                        drying_model.head(th)
+                        let vg = match branch {
+                            hydrus_core::hydraulics::InitialBranch::Drying => {
+                                *params[prof.mat_num[i]].drying()
+                            }
+                            hydrus_core::hydraulics::InitialBranch::Wetting => {
+                                params[prof.mat_num[i]].wetting_van_genuchten()
+                            }
+                        };
+                        let init_model = VanGenuchtenModel::new(vg)?;
+                        init_model.head(th)
                     })
                     .collect::<Result<_, _>>()?
             } else {
@@ -1361,6 +1368,15 @@ fn run_water_family(
             file: "ATMOSPH.IN",
             reason: "required when TopInf or BotInf is true",
         })?;
+        if let Some(first) = rows.first() {
+            if first.t_atm <= sel.time.t_init {
+                return Err(CliError::Deck(DeckError::InvalidSyntax {
+                    file: "ATMOSPH.IN",
+                    line: 1,
+                    reason: "first tAtm must be greater than tInit".to_string(),
+                }));
+            }
+        }
         for w in rows.windows(2) {
             if w[1].t_atm <= w[0].t_atm {
                 return Err(CliError::Deck(DeckError::InvalidSyntax {
