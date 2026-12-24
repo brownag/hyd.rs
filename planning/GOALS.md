@@ -19,10 +19,7 @@ Magic Wand refresh (2026-12-23, user-approved): ranking criteria unchanged (reti
 
 ## Circled Goal (Active)
 
-- **[G40]** `hydrus-cli` and `hydrus-core::deck` support M7 hysteresis (`iHyst = 1, 2, 3`) and M8 dual-porosity (`iModel = 6, 7` / `iDualPor = 1, 2`, including `NMat > 1` layered profiles) case directories end to end, passing E2E tests against all 14 committed hysteresis and dual-porosity Fortran decks.
-  - Why now: retires the remaining CLI/deck integration gap for M7 & M8 using already-committed Fortran fixtures (zero new oracle runs, minimal gate load), establishes multi-material CLI support for `G41`, and unblocks `G42`.
-  - Exit criteria: `deck_parser` parses all 14 M7/M8 decks; `cargo test -p hydrus-cli` passes E2E tests for all 14 committed cases plus typed exit-code-5 cross-physics rejections; full workspace checks (`test`, `fmt`, `clippy`) green; `M10_DECK_CLI_ACCEPTANCE.md` updated.
-  - First action: audit `crates/hydrus-core/src/deck/{selector.rs,profile.rs}` against all 14 committed M7/M8 decks to identify any missing parsed fields.
+- _(None active — `G40` completed in Orchestration 36 on `feat/cli-m7-m8`; next candidates in Sequenced Goals: `G41`, `G42`.)_
 
 ## Sequenced Goals (Dependency DAG)
 
@@ -60,6 +57,9 @@ Magic Wand refresh (2026-12-23, user-approved): ranking criteria unchanged (reti
   - Trigger: user selection of specific M9 optional capabilities after M10 CLI/release work.
 
 ## Completed
+
+- **[G40]** `hydrus-cli` and `hydrus-core::deck` support M7 hysteresis (`iHyst = 1, 2, 3`, `"water_hysteresis"`) and M8 dual-porosity (`iModel = 6, 7` / `iDualPor = 1, 2`, `"water_dual_porosity"`, including `NMat > 1` layered profiles and `lInitW = t`) case directories end to end, passing E2E tests against all 14 committed hysteresis and dual-porosity Fortran decks while keeping cross-physics combinations and `heat_only`/`vapor_*` `NMat > 1` rejected with exit code `5`.
+  - Result (2026-12-23): **complete** (orchestration 36, branch `feat/cli-m7-m8`, commits `ce7f5c3`, `319f9d6`, `deec66b`). Plan [EXECUTION_PLAN_36.md](EXECUTION_PLAN_36.md), board [STATE_36.md](STATE_36.md), acceptance [M10_DECK_CLI_ACCEPTANCE.md](master/M10_DECK_CLI_ACCEPTANCE.md).
 
 - **[G22.2-C7 / G34]** Local repository hygiene restored: `planning/STATE_29.md` verified closed, 100 stale non-`main` worktrees removed, 116 non-`main` local branches deleted (leaving clean `main` at `a1ac0c8`), and `.development/29.4.1/runs/B` (1.5 GB) + `.development/29.3.3/quarantine` (16 KB) removed.
   - Result (2026-12-23): **complete** (user-approved after read-only audit).
