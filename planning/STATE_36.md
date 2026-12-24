@@ -15,11 +15,14 @@ Branch: `feat/cli-m7-m8` (to be cut from `main` at `93f4e8a`, D-3).
 
 | Wave | Task | Title | Status | Commit(s) |
 |---|---|---|---|---|
-| 1 | 36.1.1 | Verify `deck_parser` on all 14 M7/M8 decks | pending | |
+| 1 | 36.1.1 | Verify `deck_parser` on all 14 M7/M8 decks | done | `ce7f5c3` |
 | 2 | 36.2.1 | Add `SimulationMode` variants and wire M7/M8 + water-only `NMat >= 1` in `hydrus-cli` | pending | |
 | 3 | 36.3.1 | Add E2E CLI tests for all 14 M7/M8 cases & rejections | pending | |
 | 4 | 36.4.1 | Update `M10_DECK_CLI_ACCEPTANCE.md`, close `G40`, full checks | pending | |
 
 ## Task Reports
 
-_(Populated as each task completes.)_
+### 36.1.1
+- **Status:** complete (`ce7f5c3`). All 14 M7/M8 decks parse cleanly with zero parser changes.
+- **Checks:** `cargo test -p hydrus-core --test deck_parser` (9 passed, 0 failed); `cargo fmt --all -- --check` (clean).
+- **Gotchas for 36.2.1:** `dp_1..dp_7` `PROFILE.DAT` sets `NS=1` with `lChem=f` (do not gate solute on `ProfileDeck.ns`); `dp_6_initw_layered` has `l_init_w=true` and `n_mat=2` (`h_old` holds initial water content `theta`).
