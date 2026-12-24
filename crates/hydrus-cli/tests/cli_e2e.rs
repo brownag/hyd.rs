@@ -536,6 +536,129 @@ fn committed_vapor_met_enbal_bare_soil_on_runs_end_to_end() {
     assert_eq!(tlevel2.lines().count(), 12);
 }
 
+fn assert_committed_m7_m8_case(
+    parent_rel: &str,
+    case_name: &str,
+    expected_mode: &str,
+    expected_material_count: usize,
+    expected_final_time: &str,
+    expected_print_times: usize,
+) {
+    let case_dir = repo_root().join(parent_rel).join(case_name);
+    let run1 = run_cli_case(&case_dir, &[]);
+    assert_exit_code(&run1, 0, &format!("{case_name} adaptive run 1"));
+    let json1 = stdout_str(&run1);
+    assert_json_summary_envelope(&json1, expected_mode);
+    assert!(
+        json1.contains("\"node_count\": 21"),
+        "{case_name} missing node_count=21:\n{json1}"
+    );
+    assert!(
+        json1.contains(&format!("\"material_count\": {expected_material_count}")),
+        "{case_name} missing material_count={expected_material_count}:\n{json1}"
+    );
+    assert!(
+        json1.contains(&format!("\"final_time\": {expected_final_time}")),
+        "{case_name} missing final_time={expected_final_time}:\n{json1}"
+    );
+    assert!(
+        json1.contains("\"timestep_mode\": \"adaptive\""),
+        "{case_name} missing adaptive timestep_mode:\n{json1}"
+    );
+    assert!(
+        json1.contains("\"temp_min_c\": null"),
+        "{case_name} expected temp_min_c=null:\n{json1}"
+    );
+    assert!(
+        json1.contains("\"energy_balance\": null"),
+        "{case_name} expected energy_balance=null:\n{json1}"
+    );
+    assert_eq!(
+        count_occurrences(&json1, "\"top_head\":"),
+        expected_print_times,
+        "{case_name} print_times count mismatch:\n{json1}"
+    );
+
+    let out_dir = TempDir::new(&format!("{case_name}_out"));
+    let run2 = run_cli_case(
+        &case_dir,
+        &[
+            "--profile-table",
+            "--tlevel-table",
+            "--out-dir",
+            &out_dir.path().to_string_lossy(),
+        ],
+    );
+    assert_exit_code(&run2, 0, &format!("{case_name} out-dir"));
+    assert!(stdout_str(&run2).is_empty(), "{case_name} out-dir stdout");
+
+    let summary2 = fs::read_to_string(out_dir.path().join("summary.json")).unwrap();
+    let profile2 = fs::read_to_string(out_dir.path().join("profile.txt")).unwrap();
+    let tlevel2 = fs::read_to_string(out_dir.path().join("t_level.txt")).unwrap();
+    assert_eq!(summary2, json1, "{case_name} JSON must be deterministic");
+    assert!(
+        profile2.contains("# PROFILE TABLE"),
+        "{case_name} missing profile header"
+    );
+    assert!(
+        profile2.contains("N/A"),
+        "{case_name} expected N/A temperature in profile table"
+    );
+    assert!(
+        tlevel2.contains("# T_LEVEL TABLE"),
+        "{case_name} missing tlevel header"
+    );
+    assert_eq!(
+        tlevel2.lines().count(),
+        expected_print_times + 2,
+        "{case_name} tlevel line count mismatch"
+    );
+}
+
+#[test]
+fn committed_hysteresis_cases_run_end_to_end() {
+    for (case_name, final_time, mpl) in [
+        ("hyst_cycle_i1", "18.0", 8),
+        ("hyst_cycle_i2", "18.0", 8),
+        ("hyst_cycle_i3_air", "24.0", 10),
+        ("hyst_cycle_i3_noair", "15.0", 6),
+        ("hyst_drain_i1", "24.0", 4),
+        ("hyst_imbib_i1", "24.0", 4),
+        ("hyst_imbib_i2", "24.0", 4),
+    ] {
+        assert_committed_m7_m8_case(
+            "reference/hysteresis_fortran/cases",
+            case_name,
+            "water_hysteresis",
+            1,
+            final_time,
+            mpl,
+        );
+    }
+}
+
+#[test]
+fn committed_dual_porosity_cases_run_end_to_end() {
+    for (case_name, material_count, final_time, mpl) in [
+        ("dp_1_model6_wetting", 1, "4.0", 4),
+        ("dp_2_model6_drainage", 1, "6.0", 4),
+        ("dp_3_model6_zero_exchange", 1, "4.0", 4),
+        ("dp_4_model7_head_exchange", 1, "3.0", 6),
+        ("dp_5_model7_kssim_zero", 1, "4.0", 4),
+        ("dp_6_initw_layered", 2, "4.0", 4),
+        ("dp_7_retry_step", 1, "2.0", 2),
+    ] {
+        assert_committed_m7_m8_case(
+            "reference/dual_porosity_fortran/cases",
+            case_name,
+            "water_dual_porosity",
+            material_count,
+            final_time,
+            mpl,
+        );
+    }
+}
+
 #[test]
 fn cli_usage_errors_return_exit_code_2() {
     let cases: &[&[&str]] = &[
@@ -872,5 +995,89 @@ end
         &run_cli_case(d_met_novap.path(), &[]),
         5,
         "lMeteo=t with lVapor=f",
+    );
+
+    // 15. Hysteresis + heat (iHyst=1, lTemp=true)
+    let heat_prof = fs::read_to_string(heat_dir.join("PROFILE.DAT")).unwrap();
+    let d_hyst_heat = TempDir::new("unsup_hyst_heat");
+    d_hyst_heat.write(
+        "SELECTOR.IN",
+        &heat_sel.replacen(
+            "Model Hysteresis\n0 0\nthr ths Alfa n Ks l\n0.08 0.43 0.015 1.875 0.43 0.5",
+            "Model Hysteresis\n0 1\nIKappa\n-1\nthr thsD AlfaD n Ks l thsM thsW AlfaW KsW\n0.08 0.43 0.025 1.8 1.5 0.5 0.43 0.36 0.05 0.9",
+            1,
+        ),
+    );
+    d_hyst_heat.write("PROFILE.DAT", &heat_prof);
+    let out_hyst_heat = run_cli_case(d_hyst_heat.path(), &[]);
+    assert_exit_code(&out_hyst_heat, 5, "hysteresis + heat");
+    assert!(
+        stderr_str(&out_hyst_heat).contains("hysteresis"),
+        "stderr:\n{}",
+        stderr_str(&out_hyst_heat)
+    );
+
+    // 16. Dual-porosity + heat (iModel=6, lTemp=true)
+    let d_dp_heat = TempDir::new("unsup_dp_heat");
+    d_dp_heat.write(
+        "SELECTOR.IN",
+        &heat_sel.replacen(
+            "Model Hysteresis\n0 0\nthr ths Alfa n Ks l\n0.08 0.43 0.015 1.875 0.43 0.5",
+            "Model Hysteresis\n6 0\nthr ths Alfa n Ks l QrIm QsIm Omega\n0.08 0.43 0.015 1.875 0.43 0.5 0.05 0.25 0.1",
+            1,
+        ),
+    );
+    d_dp_heat.write("PROFILE.DAT", &heat_prof);
+    let out_dp_heat = run_cli_case(d_dp_heat.path(), &[]);
+    assert_exit_code(&out_dp_heat, 5, "dual-porosity + heat");
+    assert!(
+        stderr_str(&out_dp_heat).contains("dual-porosity"),
+        "stderr:\n{}",
+        stderr_str(&out_dp_heat)
+    );
+
+    // 17. Hysteresis + dual-porosity (iModel=6, iHyst=1)
+    let d_hyst_dp = TempDir::new("unsup_hyst_dp");
+    d_hyst_dp.write(
+        "SELECTOR.IN",
+        &water_selector(SelectorSpec::default()).replacen(
+            "Model Hysteresis\n0 0\nthr ths Alfa n Ks l\n0.08 0.43 0.015 1.875 0.43 0.5",
+            "Model Hysteresis\n6 1\nIKappa\n-1\nthr thsD AlfaD n Ks l thsM thsW AlfaW KsW\n0.08 0.43 0.025 1.8 1.5 0.5 0.43 0.36 0.05 0.9",
+            1,
+        ),
+    );
+    d_hyst_dp.write("PROFILE.DAT", water_profile_5_nodes());
+    let out_hyst_dp = run_cli_case(d_hyst_dp.path(), &[]);
+    assert_exit_code(&out_hyst_dp, 5, "hysteresis + dual-porosity");
+    assert!(
+        stderr_str(&out_hyst_dp).contains("iModel=6"),
+        "stderr:\n{}",
+        stderr_str(&out_hyst_dp)
+    );
+
+    // 18. NMat > 1 with heat (NMat=2, lTemp=true)
+    let d_heat_nmat2 = TempDir::new("unsup_heat_nmat2");
+    d_heat_nmat2.write(
+        "SELECTOR.IN",
+        &heat_sel
+            .replacen("NMat NLay CosAlpha\n1 1 1", "NMat NLay CosAlpha\n2 1 1", 1)
+            .replacen(
+                "thr ths Alfa n Ks l\n0.08 0.43 0.015 1.875 0.43 0.5",
+                "thr ths Alfa n Ks l\n0.08 0.43 0.015 1.875 0.43 0.5\n0.05 0.38 0.020 1.600 0.20 0.5",
+                1,
+            )
+            .replacen(
+                "0.5 0.2 0.0 0.3 0.5 0.1 1.0 1.0 1.0",
+                "0.5 0.2 0.0 0.3 0.5 0.1 1.0 1.0 1.0\n0.5 0.2 0.0 0.3 0.5 0.1 1.0 1.0 1.0",
+                1,
+            ),
+    );
+    d_heat_nmat2.write("PROFILE.DAT", &heat_prof);
+    let out_heat_nmat2 = run_cli_case(d_heat_nmat2.path(), &[]);
+    assert_exit_code(&out_heat_nmat2, 5, "NMat > 1 with heat");
+    assert!(
+        stderr_str(&out_heat_nmat2).contains("NMat"),
+        "stderr:\n{}",
+        stderr_str(&out_heat_nmat2)
     );
 }
