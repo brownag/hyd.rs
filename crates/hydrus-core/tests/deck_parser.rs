@@ -82,6 +82,285 @@ fn parses_all_34_committed_non_solute_decks() {
 }
 
 #[test]
+fn parses_all_14_m7_m8_decks() {
+    struct ExpectedCase {
+        parent: &'static str,
+        name: &'static str,
+        i_hyst: i32,
+        i_kappa: i32,
+        raw_i_model: i32,
+        i_dual_por: i32,
+        n_mat: usize,
+        l_init_w: bool,
+        par_len: usize,
+        par_cols: usize,
+        has_atm: bool,
+    }
+
+    const CASES: [ExpectedCase; 14] = [
+        ExpectedCase {
+            parent: "reference/hysteresis_fortran/cases",
+            name: "hyst_cycle_i1",
+            i_hyst: 1,
+            i_kappa: -1,
+            raw_i_model: 0,
+            i_dual_por: 0,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 10,
+            has_atm: true,
+        },
+        ExpectedCase {
+            parent: "reference/hysteresis_fortran/cases",
+            name: "hyst_cycle_i2",
+            i_hyst: 2,
+            i_kappa: -1,
+            raw_i_model: 0,
+            i_dual_por: 0,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 10,
+            has_atm: true,
+        },
+        ExpectedCase {
+            parent: "reference/hysteresis_fortran/cases",
+            name: "hyst_cycle_i3_air",
+            i_hyst: 3,
+            i_kappa: -1,
+            raw_i_model: 0,
+            i_dual_por: 0,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 10,
+            has_atm: true,
+        },
+        ExpectedCase {
+            parent: "reference/hysteresis_fortran/cases",
+            name: "hyst_cycle_i3_noair",
+            i_hyst: 3,
+            i_kappa: 1,
+            raw_i_model: 0,
+            i_dual_por: 0,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 10,
+            has_atm: true,
+        },
+        ExpectedCase {
+            parent: "reference/hysteresis_fortran/cases",
+            name: "hyst_drain_i1",
+            i_hyst: 1,
+            i_kappa: -1,
+            raw_i_model: 0,
+            i_dual_por: 0,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 10,
+            has_atm: false,
+        },
+        ExpectedCase {
+            parent: "reference/hysteresis_fortran/cases",
+            name: "hyst_imbib_i1",
+            i_hyst: 1,
+            i_kappa: 1,
+            raw_i_model: 0,
+            i_dual_por: 0,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 10,
+            has_atm: false,
+        },
+        ExpectedCase {
+            parent: "reference/hysteresis_fortran/cases",
+            name: "hyst_imbib_i2",
+            i_hyst: 2,
+            i_kappa: 1,
+            raw_i_model: 0,
+            i_dual_por: 0,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 10,
+            has_atm: false,
+        },
+        ExpectedCase {
+            parent: "reference/dual_porosity_fortran/cases",
+            name: "dp_1_model6_wetting",
+            i_hyst: 0,
+            i_kappa: -1,
+            raw_i_model: 6,
+            i_dual_por: 1,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 9,
+            has_atm: false,
+        },
+        ExpectedCase {
+            parent: "reference/dual_porosity_fortran/cases",
+            name: "dp_2_model6_drainage",
+            i_hyst: 0,
+            i_kappa: -1,
+            raw_i_model: 6,
+            i_dual_por: 1,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 9,
+            has_atm: false,
+        },
+        ExpectedCase {
+            parent: "reference/dual_porosity_fortran/cases",
+            name: "dp_3_model6_zero_exchange",
+            i_hyst: 0,
+            i_kappa: -1,
+            raw_i_model: 6,
+            i_dual_por: 1,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 9,
+            has_atm: false,
+        },
+        ExpectedCase {
+            parent: "reference/dual_porosity_fortran/cases",
+            name: "dp_4_model7_head_exchange",
+            i_hyst: 0,
+            i_kappa: -1,
+            raw_i_model: 7,
+            i_dual_por: 2,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 11,
+            has_atm: true,
+        },
+        ExpectedCase {
+            parent: "reference/dual_porosity_fortran/cases",
+            name: "dp_5_model7_kssim_zero",
+            i_hyst: 0,
+            i_kappa: -1,
+            raw_i_model: 7,
+            i_dual_por: 2,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 11,
+            has_atm: false,
+        },
+        ExpectedCase {
+            parent: "reference/dual_porosity_fortran/cases",
+            name: "dp_6_initw_layered",
+            i_hyst: 0,
+            i_kappa: -1,
+            raw_i_model: 6,
+            i_dual_por: 1,
+            n_mat: 2,
+            l_init_w: true,
+            par_len: 2,
+            par_cols: 9,
+            has_atm: false,
+        },
+        ExpectedCase {
+            parent: "reference/dual_porosity_fortran/cases",
+            name: "dp_7_retry_step",
+            i_hyst: 0,
+            i_kappa: -1,
+            raw_i_model: 6,
+            i_dual_por: 1,
+            n_mat: 1,
+            l_init_w: false,
+            par_len: 1,
+            par_cols: 9,
+            has_atm: false,
+        },
+    ];
+
+    let root = repo_root();
+    let mut discovered_dirs = Vec::new();
+    for parent in [
+        "reference/hysteresis_fortran/cases",
+        "reference/dual_porosity_fortran/cases",
+    ] {
+        let mut subdirs: Vec<(String, String)> = fs::read_dir(root.join(parent))
+            .expect("cases dir")
+            .map(|e| e.expect("dir entry").path())
+            .filter(|p| p.is_dir())
+            .map(|p| {
+                (
+                    parent.to_string(),
+                    p.file_name().unwrap().to_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        subdirs.sort();
+        discovered_dirs.extend(subdirs);
+    }
+    discovered_dirs.sort();
+
+    let expected_dirs: Vec<(String, String)> = {
+        let mut v: Vec<(String, String)> = CASES
+            .iter()
+            .map(|c| (c.parent.to_string(), c.name.to_string()))
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(
+        discovered_dirs, expected_dirs,
+        "expected exact 7 hysteresis + 7 dual-porosity case directories"
+    );
+
+    for case in &CASES {
+        let dir = root.join(case.parent).join(case.name);
+        let (sel, prof, atm, met) = read_case_dir(&dir);
+        let parsed = parse_case_decks(CaseDeckTexts {
+            selector_in: &sel,
+            profile_dat: &prof,
+            atmosph_in: atm.as_deref(),
+            meteo_in: met.as_deref(),
+        })
+        .unwrap_or_else(|e| panic!("failed parsing {}: {e}", dir.display()));
+
+        let mat = &parsed.selector.materials;
+        assert_eq!(mat.i_hyst, case.i_hyst, "{}: i_hyst", case.name);
+        assert_eq!(mat.i_kappa, case.i_kappa, "{}: i_kappa", case.name);
+        assert_eq!(
+            mat.raw_i_model, case.raw_i_model,
+            "{}: raw_i_model",
+            case.name
+        );
+        assert_eq!(mat.i_model, 0, "{}: normalized i_model", case.name);
+        assert_eq!(mat.i_dual_por, case.i_dual_por, "{}: i_dual_por", case.name);
+        assert_eq!(parsed.selector.n_mat, case.n_mat, "{}: n_mat", case.name);
+        assert_eq!(
+            parsed.selector.flow.l_init_w, case.l_init_w,
+            "{}: l_init_w",
+            case.name
+        );
+        assert_eq!(mat.par.len(), case.par_len, "{}: par.len()", case.name);
+        for (idx, row) in mat.par.iter().enumerate() {
+            assert_eq!(row.len(), case.par_cols, "{}: par[{idx}].len()", case.name);
+        }
+        assert_eq!(
+            parsed.atmosph.is_some(),
+            case.has_atm,
+            "{}: atmosph presence",
+            case.name
+        );
+        assert!(parsed.meteo.is_none(), "{}: unexpected meteo", case.name);
+        assert_eq!(parsed.profile.x.len(), parsed.profile.num_np);
+        assert!(parsed.profile.x[parsed.profile.num_np - 1] > parsed.profile.x[0]);
+    }
+}
+
+#[test]
 fn parses_smoke_and_met_details_and_unit_conversions() {
     let smoke = parse_case_decks(CaseDeckTexts {
         selector_in: SMOKE_SELECTOR,
